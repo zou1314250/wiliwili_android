@@ -729,6 +729,58 @@ internal class VideoInlinePlayerController(
         return true
     }
 
+    /**
+     * 全屏内切到其它视频（合集/分P/推荐）后退出：把小窗身份切到新视频并认领交还的引擎续播。
+     * 必须在详情页 onResume 的 resumeAfterBackground 之前调用（结果回调先于 onResume），
+     * 否则认领校验拿旧 bvid/cid 对新引擎，校验失败会把引擎释放掉、小窗重载旧视频。
+     * 认领失败（Ijk 等未移交）则按新视频重新加载，进度与播放意图沿用全屏回传值。
+     */
+    fun adoptFullscreenReturn(
+        bvid: String,
+        aid: Long?,
+        cid: Long,
+        positionMs: Long,
+        playWhenReady: Boolean?,
+    ) {
+        // 用户刚从全屏退出：新 cid 记为已布防且不待触发，避免自动全屏把人立刻拉回去。
+        // 之后在详情页手动切集走 prepare 的新 cid 布防规则，不受影响。
+        lastAutoFullscreenCid = cid
+        autoFullscreenPending = false
+        lastBvid = bvid.trim()
+        lastAid = aid?.takeIf { it > 0L }
+        lastCid = cid
+        lastAutoPlay = playWhenReady ?: lastAutoPlay
+        if (positionMs >= 0L) {
+            backgroundResumePositionMs = positionMs
+            pendingExternalPositionMs = positionMs
+        }
+        if (playWhenReady != null) {
+            backgroundResumeAutoPlay = playWhenReady
+            pendingExternalPlayWhenReady = playWhenReady
+        }
+        // 分P/合集直达全屏时小窗引擎可能已被 releaseForBackground 释放、engineHandedOff 为 false，
+        // 两种情形都直接尝试认领交还引擎；认领成功内部会清 engineHandedOff/releasedForBackground。
+        if (tryReclaimHandoff()) {
+            // 弹幕与时长还是旧视频的：按新 cid 重新加载弹幕，时长以引擎实际值为准。
+            engine?.duration?.takeIf { it > 0L }?.let { durationMs = it }
+            loadDanmaku(cid, durationMs)
+            return
+        }
+        engineHandedOff = false
+        releasedForBackground = false
+        // 认领失败要重载新引擎前清掉同 cid 暂存旧引擎，避免双引擎抢硬件解码器误报硬解异常。
+        PlayerEngineHandoff.discardIfCid(cid, reason = "inline_adopt_reload")
+        if (lastBvid.isBlank() && lastAid == null) return
+        prepare(
+            bvid = lastBvid,
+            aid = lastAid,
+            cid = cid,
+            autoPlay = playWhenReady ?: true,
+            startPositionMs = positionMs.coerceAtLeast(0L),
+            forceReload = true,
+        )
+    }
+
     private fun maybeAutoFullscreen() {
         if (autoFullscreenPending.not()) return
         // 先消费再判断：用户已手动进全屏（详情页不在前台）时直接放弃本次触发，

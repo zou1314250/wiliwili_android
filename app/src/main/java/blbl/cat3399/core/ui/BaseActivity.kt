@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.appcompat.app.AppCompatActivity
+import blbl.cat3399.R
 import blbl.cat3399.core.log.AppLog
 import blbl.cat3399.core.theme.ThemePresets
 
@@ -184,6 +185,40 @@ open class BaseActivity : AppCompatActivity() {
         } else {
             @Suppress("DEPRECATION")
             overridePendingTransition(0, 0)
+        }
+    }
+
+    /**
+     * 详情页小窗进全屏的窗口过渡：播放器放大淡入、详情页退后变暗，模拟小窗展开。
+     * 用窗口动画而非共享元素：小窗在 RecyclerView header 里会被回收/滚出屏幕，
+     * 共享元素在自动全屏（prepare 阶段触发、header 未必已布局）时容易映射失败或闪烁；
+     * 窗口动画不依赖视图位置，也不会延迟引擎移交，焦点与 Dpad 导航不受影响。
+     * 调用方在 startActivity 前（API 34+）/后（旧版）各调一次本方法即可，内部按版本分发。
+     */
+    protected fun applyPlayerFullscreenOpenTransition() {
+        if (Build.VERSION.SDK_INT >= 34) {
+            overrideActivityTransition(
+                Activity.OVERRIDE_TRANSITION_OPEN,
+                R.anim.player_fullscreen_enter,
+                R.anim.player_fullscreen_behind_exit,
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(R.anim.player_fullscreen_enter, R.anim.player_fullscreen_behind_exit)
+        }
+    }
+
+    /** 退出全屏回小窗的窗口过渡：播放器缩小淡出、详情页放大恢复，模拟收回小窗。finish 后调用。 */
+    protected fun applyPlayerFullscreenCloseTransition() {
+        if (Build.VERSION.SDK_INT >= 34) {
+            overrideActivityTransition(
+                Activity.OVERRIDE_TRANSITION_CLOSE,
+                R.anim.player_fullscreen_return_enter,
+                R.anim.player_fullscreen_return_exit,
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(R.anim.player_fullscreen_return_enter, R.anim.player_fullscreen_return_exit)
         }
     }
 }

@@ -386,6 +386,12 @@ class SettingsRenderer(
                         if (prefs.playerAutoFullscreenEnabled) "开" else "关",
                         "视频加载完成后自动进入全屏播放",
                     ),
+                    SettingEntry(
+                        SettingId.PlayerTransitionAnimationEnabled,
+                        "全屏切换过渡动画",
+                        if (prefs.playerTransitionAnimationEnabled) "开" else "关",
+                        "小窗与全屏切换时缩放淡入过渡",
+                    ),
                     SettingEntry(SettingId.PlayerPlaybackMode, "播放模式", SettingsText.playbackModeText(prefs.playerPlaybackMode), null),
                     // PlayerStyle 此前只有 SettingId/交互/文案、渲染列表漏挂，设置页根本点不到。
                     SettingEntry(SettingId.PlayerStyle, SettingsText.playerStyleTitle(), SettingsText.playerStyleText(prefs.playerStyle), null),

@@ -1425,6 +1425,11 @@ class SettingsInteractionHandler(
                 renderer.refreshSection(entry.id)
             }
 
+            SettingId.PlayerTransitionAnimationEnabled -> {
+                prefs.playerTransitionAnimationEnabled = !prefs.playerTransitionAnimationEnabled
+                renderer.refreshSection(entry.id)
+            }
+
             SettingId.PlayerPlaybackMode -> {
                 val modeCodes = PlayerPlaybackModes.ordered
                 val options = modeCodes.map(PlayerPlaybackModes::label)

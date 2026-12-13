@@ -101,16 +101,45 @@ class VideoDetailActivity : BaseActivity() {
             if (result.resultCode != Activity.RESULT_OK) return@registerForActivityResult
             val data = result.data ?: return@registerForActivityResult
             val resultCid = data.getLongExtra(PlayerActivity.EXTRA_RESULT_CID, -1L)
-            val currentCid = cid
-            if (resultCid > 0L && currentCid != null && resultCid != currentCid) return@registerForActivityResult
+            val resultBvid = data.getStringExtra(PlayerActivity.EXTRA_RESULT_BVID)?.trim().orEmpty()
+            val resultAid = data.getLongExtra(PlayerActivity.EXTRA_RESULT_AID, -1L).takeIf { it > 0L }
             val positionMs = data.getLongExtra(PlayerActivity.EXTRA_RESULT_POSITION_MS, -1L)
-            if (positionMs < 0L) return@registerForActivityResult
             val playWhenReady =
                 if (data.hasExtra(PlayerActivity.EXTRA_RESULT_PLAY_WHEN_READY)) {
                     data.getBooleanExtra(PlayerActivity.EXTRA_RESULT_PLAY_WHEN_READY, false)
                 } else {
                     null
                 }
+            // 全屏内切了合集/分P/推荐视频再退出：回传的是新视频，必须把详情页切过去，
+            // 否则小窗认领校验对不上交还引擎、详情内容也停留在旧视频。
+            // 结果回调先于 onResume 到达，先接纳新视频认领引擎，onResume 的恢复逻辑自然变 no-op。
+            val switchedVideo =
+                resultCid > 0L &&
+                    (resultBvid.isNotBlank() || resultAid != null) &&
+                    (resultCid != cid || (resultBvid.isNotBlank() && resultBvid != bvid))
+            if (switchedVideo && !isFinishing && !isDestroyed) {
+                bvid = resultBvid.ifBlank { bvid }
+                aid = resultAid ?: aid
+                cid = resultCid
+                // 旧视频的播放列表 token 已失效，清掉后 load() 会按新视频的分P/合集重建。
+                playlistToken = null
+                playlistIndex = null
+                inlinePlayerController?.adoptFullscreenReturn(
+                    bvid = bvid,
+                    aid = aid,
+                    cid = resultCid,
+                    positionMs = positionMs,
+                    playWhenReady = playWhenReady,
+                )
+                if (this::binding.isInitialized) {
+                    binding.recycler.scrollToPosition(0)
+                }
+                // 刷新标题/简介/分P/推荐/评论到新视频；load 末尾的 prepare 因小窗已认领
+                // 同 cid 引擎只会直接返回，不会重载媒体打断续播。
+                if (this::binding.isInitialized) load()
+                return@registerForActivityResult
+            }
+            if (positionMs < 0L) return@registerForActivityResult
             inlinePlayerController?.syncExternalState(positionMs = positionMs, playWhenReady = playWhenReady)
         }
 
@@ -1027,6 +1056,43 @@ class VideoDetailActivity : BaseActivity() {
                             cid = resolvedCid,
                         ).takeIf { it >= 0 }
 
+                    // 全屏内切视频返回后旧播放列表 token 已清掉：按新视频的分P/合集重建，
+                    // 否则再次进全屏时切集列表还是旧视频的。普通首次加载 token 来自 intent，不覆盖。
+                    if (playlistToken == null) {
+                        val seasonIdx = currentUgcSeasonIndex
+                        val partsIdx =
+                            pickPlaylistIndexForCurrentMedia(
+                                list = currentParts,
+                                bvid = resolvedBvid,
+                                aid = resolvedAid,
+                                cid = resolvedCid,
+                            )
+                        when {
+                            seasonIdx != null && currentUgcSeasonItems.isNotEmpty() -> {
+                                playlistToken =
+                                    PlayerPlaylistStore.put(
+                                        items = currentUgcSeasonItems,
+                                        index = seasonIdx,
+                                        source = "VideoDetail:inline:ugc_season:$resolvedBvid",
+                                        uiCards = currentUgcSeasonUiCards,
+                                        continuation = buildUgcSeasonPlaylistContinuation(currentUgcSeasonUiCards),
+                                    )
+                                playlistIndex = seasonIdx
+                            }
+
+                            partsIdx >= 0 && currentParts.isNotEmpty() -> {
+                                playlistToken =
+                                    PlayerPlaylistStore.put(
+                                        items = currentParts,
+                                        index = partsIdx,
+                                        source = "VideoDetail:inline:multi_page:$resolvedBvid",
+                                        uiCards = currentPartsUiCards,
+                                    )
+                                playlistIndex = partsIdx
+                            }
+                        }
+                    }
+
                     val (fetchedTags, related) =
                         coroutineScope {
                             val tagsDeferred =
@@ -1334,11 +1400,14 @@ class VideoDetailActivity : BaseActivity() {
             Intent(this, PlayerActivity::class.java)
                 .putExtra(PlayerActivity.EXTRA_BVID, safeBvid)
                 .putExtra(PlayerActivity.EXTRA_CID, cid ?: -1L)
+                .putExtra(PlayerActivity.EXTRA_DETAIL_TRANSITION, true)
                 .apply { aid?.let { putExtra(PlayerActivity.EXTRA_AID, it) } }
                 .apply { if (startMs != null) putExtra(PlayerActivity.EXTRA_FORCE_START_POSITION_MS, startMs) }
                 .apply { playlistToken?.let { putExtra(PlayerActivity.EXTRA_PLAYLIST_TOKEN, it) } }
                 .apply { playlistIndex?.let { putExtra(PlayerActivity.EXTRA_PLAYLIST_INDEX, it) } },
         )
+        // 窗口过渡动画只影响视觉，不延迟上面的引擎移交；关掉设置时保持原来的无动画切换。
+        if (BiliClient.prefs.playerTransitionAnimationEnabled) applyPlayerFullscreenOpenTransition()
     }
 
     private fun playPart(index: Int) {
@@ -1355,14 +1424,17 @@ class VideoDetailActivity : BaseActivity() {
                 source = "VideoDetail:multi_page:$safeBvid",
                 uiCards = currentPartsUiCards,
             )
-        startActivity(
+        // 走结果回调启动：全屏里再切集/切推荐后退出，详情页要能同步到最后播放的视频。
+        playerResultLauncher.launch(
             Intent(this, PlayerActivity::class.java)
                 .putExtra(PlayerActivity.EXTRA_BVID, safeBvid)
                 .putExtra(PlayerActivity.EXTRA_CID, picked.cid ?: -1L)
+                .putExtra(PlayerActivity.EXTRA_DETAIL_TRANSITION, true)
                 .apply { picked.aid?.let { putExtra(PlayerActivity.EXTRA_AID, it) } }
                 .putExtra(PlayerActivity.EXTRA_PLAYLIST_TOKEN, token)
                 .putExtra(PlayerActivity.EXTRA_PLAYLIST_INDEX, index),
         )
+        if (BiliClient.prefs.playerTransitionAnimationEnabled) applyPlayerFullscreenOpenTransition()
     }
 
     private fun playSeasonItem(index: Int) {
@@ -1380,14 +1452,17 @@ class VideoDetailActivity : BaseActivity() {
                 uiCards = currentUgcSeasonUiCards,
                 continuation = buildUgcSeasonPlaylistContinuation(currentUgcSeasonUiCards),
             )
-        startActivity(
+        // 走结果回调启动：全屏里再切集/切推荐后退出，详情页要能同步到最后播放的视频。
+        playerResultLauncher.launch(
             Intent(this, PlayerActivity::class.java)
                 .putExtra(PlayerActivity.EXTRA_BVID, safeBvid)
                 .putExtra(PlayerActivity.EXTRA_CID, picked.cid ?: -1L)
+                .putExtra(PlayerActivity.EXTRA_DETAIL_TRANSITION, true)
                 .apply { picked.aid?.let { putExtra(PlayerActivity.EXTRA_AID, it) } }
                 .putExtra(PlayerActivity.EXTRA_PLAYLIST_TOKEN, token)
                 .putExtra(PlayerActivity.EXTRA_PLAYLIST_INDEX, index),
         )
+        if (BiliClient.prefs.playerTransitionAnimationEnabled) applyPlayerFullscreenOpenTransition()
     }
 
     private fun openUpDetail() {

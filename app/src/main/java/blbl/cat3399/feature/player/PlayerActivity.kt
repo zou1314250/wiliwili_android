@@ -759,6 +759,13 @@ class PlayerActivity : BaseActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 从详情页小窗进全屏时播放器放大淡入；API 34+ 的打开过渡要在进入方 onCreate 里声明，
+        // 旧版由详情页 startActivity 后调 overridePendingTransition，两边都做保证各版本一致。
+        if (intent.getBooleanExtra(EXTRA_DETAIL_TRANSITION, false) &&
+            BiliClient.prefs.playerTransitionAnimationEnabled
+        ) {
+            applyPlayerFullscreenOpenTransition()
+        }
         PlayerOsdSizing.applyTheme(this)
         ActivityStackLimiter.register(group = ACTIVITY_STACK_GROUP, activity = this, maxDepth = ACTIVITY_STACK_MAX_DEPTH)
         val prefs = BiliClient.prefs
@@ -2269,7 +2276,11 @@ class PlayerActivity : BaseActivity() {
             Intent()
                 .putExtra(EXTRA_RESULT_POSITION_MS, resultPositionMs)
                 .putExtra(EXTRA_RESULT_PLAY_WHEN_READY, resultPlayWhenReady)
-                .putExtra(EXTRA_RESULT_CID, currentCid),
+                .putExtra(EXTRA_RESULT_CID, currentCid)
+                // 回传当前实际播放的视频：全屏内切了合集/分P/推荐后，详情页要同步到新视频，
+                // 只回 cid 详情页无法区分同 bvid 换分P 与换了整个视频。
+                .putExtra(EXTRA_RESULT_BVID, currentBvid)
+                .apply { currentAid?.let { putExtra(EXTRA_RESULT_AID, it) } },
         )
         exitTraceLog(
             "finish:call",
@@ -2288,7 +2299,15 @@ class PlayerActivity : BaseActivity() {
         if (exitTraceStartAtMs > 0L) {
             exitTraceLog("finish:afterSuper", "isFinishing=${if (isFinishing) 1 else 0}")
         }
-        applyCloseTransitionNoAnim()
+        // 从详情页小窗进来的才做收回小窗的过渡；其它入口（首页/列表直达）保持无动画，
+        // 避免退出时对无关的上一页也做缩放。引擎交还已在上面完成，动画不影响续播。
+        if (intent.getBooleanExtra(EXTRA_DETAIL_TRANSITION, false) &&
+            BiliClient.prefs.playerTransitionAnimationEnabled
+        ) {
+            applyPlayerFullscreenCloseTransition()
+        } else {
+            applyCloseTransitionNoAnim()
+        }
         if (exitTraceStartAtMs > 0L) {
             exitTraceLog("finish:afterTransition")
         }
@@ -4461,6 +4480,10 @@ class PlayerActivity : BaseActivity() {
         const val EXTRA_RESULT_POSITION_MS = "result_position_ms"
         const val EXTRA_RESULT_PLAY_WHEN_READY = "result_play_when_ready"
         const val EXTRA_RESULT_CID = "result_cid"
+        const val EXTRA_RESULT_BVID = "result_bvid"
+        const val EXTRA_RESULT_AID = "result_aid"
+        /** 从详情页小窗进全屏的标记：决定进/出是否做小窗↔全屏过渡动画。 */
+        const val EXTRA_DETAIL_TRANSITION = "detail_transition"
         internal const val EXTRA_ENGINE_SWITCH_RESUME_POSITION_MS = "engine_switch_resume_position_ms"
         internal const val EXTRA_ENGINE_SWITCH_RESUME_PLAY_WHEN_READY = "engine_switch_resume_play_when_ready"
         internal const val EXTRA_ENGINE_SWITCH_SESSION_JSON = "engine_switch_session_json"

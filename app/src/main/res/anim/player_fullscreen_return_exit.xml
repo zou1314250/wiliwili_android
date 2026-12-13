@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 退出全屏：播放器窗口缩小淡出，模拟收回小窗。 -->
+<set xmlns:android="http://schemas.android.com/apk/res/android"
+    android:interpolator="@android:anim/decelerate_interpolator">
+    <scale
+        android:fromXScale="1.0"
+        android:toXScale="0.86"
+        android:fromYScale="1.0"
+        android:toYScale="0.86"
+        android:pivotX="50%"
+        android:pivotY="50%"
+        android:duration="300" />
+    <alpha
+        android:fromAlpha="1.0"
+        android:toAlpha="0.0"
+        android:duration="300" />
+</set>

@@ -61,6 +61,7 @@ enum class SettingId(
     PlayerAutoSkipServerBaseUrl("player_auto_skip_server_base_url"),
     PlayerOpenDetailBeforePlay("player_open_detail_before_play"),
     PlayerAutoFullscreenEnabled("player_auto_fullscreen_enabled"),
+    PlayerTransitionAnimationEnabled("player_transition_animation_enabled"),
     PlayerPlaybackMode("player_playback_mode"),
     PlayerSettingsApplyToGlobal("player_settings_apply_to_global"),
     PlayerUpQuickCardEnabled("player_up_quick_card_enabled"),

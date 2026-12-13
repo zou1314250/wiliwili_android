@@ -650,6 +650,11 @@ class AppPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_PLAYER_AUTO_FULLSCREEN_ENABLED, false)
         set(value) = prefs.edit().putBoolean(KEY_PLAYER_AUTO_FULLSCREEN_ENABLED, value).apply()
 
+    // 默认开：小窗↔全屏切换的缩放淡入过渡。低性能 TV 上可关掉换取零延迟切换。
+    var playerTransitionAnimationEnabled: Boolean
+        get() = prefs.getBoolean(KEY_PLAYER_TRANSITION_ANIMATION_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_PLAYER_TRANSITION_ANIMATION_ENABLED, value).apply()
+
     var fullscreenEnabled: Boolean
         get() = prefs.getBoolean(KEY_FULLSCREEN, true)
         set(value) = prefs.edit().putBoolean(KEY_FULLSCREEN, value).apply()
@@ -1200,6 +1205,7 @@ class AppPrefs(context: Context) {
         private const val KEY_SPONSOR_BLOCK_PRIVATE_USER_ID = "sponsor_block_private_user_id"
         private const val KEY_PLAYER_OPEN_DETAIL_BEFORE_PLAY = "player_open_detail_before_play"
         private const val KEY_PLAYER_AUTO_FULLSCREEN_ENABLED = "player_auto_fullscreen_enabled"
+        private const val KEY_PLAYER_TRANSITION_ANIMATION_ENABLED = "player_transition_animation_enabled"
         private const val KEY_FULLSCREEN = "fullscreen_enabled"
         private const val KEY_AVOID_DISPLAY_CUTOUT = "avoid_display_cutout"
         private const val KEY_TAB_SWITCH_FOLLOWS_FOCUS = "tab_switch_follows_focus"
