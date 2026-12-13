@@ -420,6 +420,35 @@ internal fun PlayerActivity.startPlayback(
             val startupJobs = mutableListOf<Job>()
             try {
                 trace?.log("view:start")
+                // playurl 只需要 bvid/cid，cid 已知时与详情请求并行发，不要串行等详情回来
+                // 才开始请求播放地址——详情慢一点，起播就整体慢一截。
+                // 竖屏单独清晰度与普通不同时保持串行：挑选清晰度依赖详情里的方向信息，
+                // 并行可能在方向确定前就按普通偏好挑完。
+                val earlyPlayJob =
+                    if (cidExtra != null && cidExtra > 0L && epIdExtra == null && safeBvid.isNotBlank() &&
+                        BiliClient.prefs.playerPreferredQnPortrait == BiliClient.prefs.playerPreferredQn
+                    ) {
+                        async {
+                            runSuspendCatchingNonCancellation {
+                                val (qn, fnval) = playUrlParamsForSession()
+                                trace?.log("playurl:start", "qn=$qn fnval=$fnval early=1")
+                                playbackConstraints = PlaybackConstraints()
+                                decodeFallbackAttemptCount = 0
+                                lastPickedDash = null
+                                loadPlayableWithTryLookFallback(
+                                    bvid = safeBvid,
+                                    aid = safeAid,
+                                    cid = cidExtra,
+                                    epId = null,
+                                    qn = qn,
+                                    fnval = fnval,
+                                    constraints = playbackConstraints,
+                                ).also { trace?.log("playurl:done", "early=1") }
+                            }
+                        }.also(startupJobs::add)
+                    } else {
+                        null
+                    }
                 val detailJob =
                     async(Dispatchers.IO) {
                         runCatching {
@@ -441,6 +470,8 @@ internal fun PlayerActivity.startPlayback(
                     currentEpId != null ||
                         pageListSource?.trim().orEmpty().startsWith("Bangumi:")
                 if (bangumiRedirect != null && !isAlreadyPgc) {
+                    // 并行预发的 playurl 对番剧重定向无用，取消掉避免白占请求与回调。
+                    earlyPlayJob?.cancel()
                     startActivity(
                         Intent(this@startPlayback, BangumiDetailActivity::class.java)
                             .putExtra(BangumiDetailActivity.EXTRA_IS_DRAMA, false)
@@ -500,24 +531,25 @@ internal fun PlayerActivity.startPlayback(
                 applyPerVideoPreferredQn(detail, cid = cid)
 
                 val playJob =
-                    async {
-                        runSuspendCatchingNonCancellation {
-                            val (qn, fnval) = playUrlParamsForSession()
-                            trace?.log("playurl:start", "qn=$qn fnval=$fnval")
-                            playbackConstraints = PlaybackConstraints()
-                            decodeFallbackAttemptCount = 0
-                            lastPickedDash = null
-                            loadPlayableWithTryLookFallback(
-                                bvid = resolvedBvid,
-                                aid = currentAid,
-                                cid = cid,
-                                epId = currentEpId,
-                                qn = qn,
-                                fnval = fnval,
-                                constraints = playbackConstraints,
-                            ).also { trace?.log("playurl:done") }
-                        }
-                    }.also(startupJobs::add)
+                    earlyPlayJob
+                        ?: async {
+                            runSuspendCatchingNonCancellation {
+                                val (qn, fnval) = playUrlParamsForSession()
+                                trace?.log("playurl:start", "qn=$qn fnval=$fnval")
+                                playbackConstraints = PlaybackConstraints()
+                                decodeFallbackAttemptCount = 0
+                                lastPickedDash = null
+                                loadPlayableWithTryLookFallback(
+                                    bvid = resolvedBvid,
+                                    aid = currentAid,
+                                    cid = cid,
+                                    epId = currentEpId,
+                                    qn = qn,
+                                    fnval = fnval,
+                                    constraints = playbackConstraints,
+                                ).also { trace?.log("playurl:done") }
+                            }
+                        }.also(startupJobs::add)
                 val dmJob =
                     async(Dispatchers.IO) {
                         trace?.log("danmakuMeta:start")
@@ -566,7 +598,12 @@ internal fun PlayerActivity.startPlayback(
                 logPlayUrlTrackSummary(source = "start", stream = playStream, constraints = playbackConstraints)
                 if (subtitleSupported && session.subtitleEnabled) {
                     trace?.log("subtitle:await", "reason=start_enabled")
-                    subtitleConfig = subJob?.await()
+                    // 字幕配置不能无限期阻塞起播：超时就先无字幕起播，
+                    // 否则字幕接口慢时全屏长时间黑屏转圈，看起来像不会自动播放。
+                    subtitleConfig =
+                        subJob?.let { job ->
+                            kotlinx.coroutines.withTimeoutOrNull(2_500L) { job.await() }
+                        }
                     trace?.log("subtitle:awaitDone", "reason=start_enabled ok=${subtitleConfig != null}")
                     subtitleAvailabilityKnown = true
                     subtitleAvailable = subtitleConfig != null
@@ -677,6 +714,10 @@ internal fun PlayerActivity.startPlayback(
                     if (engine.playbackState == Player.STATE_IDLE) {
                         trace?.log("player:handoffReprepare", "reason=engine_idle")
                         engine.prepare()
+                    }
+                    // 小窗已播完的引擎移交进来停在 ENDED，只设 playWhenReady 不会重播。
+                    if (engine.playbackState == Player.STATE_ENDED) {
+                        engine.seekTo(0L)
                     }
                     val targetPositionMs = initialPositionMs?.takeIf { it > 0L }
                     if (targetPositionMs != null &&

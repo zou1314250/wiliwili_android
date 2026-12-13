@@ -1012,6 +1012,16 @@ class PlayerActivity : BaseActivity() {
         // 移交接管的引擎创建时没带全屏会话的音量平衡设置，接管后补上保持听感一致。
         (engine as? ExoPlayerEngine)?.setAudioBalanceLevel(session.audioBalanceLevel)
         applyPlaybackMode(engine)
+        if (claimedHandoff != null && pendingStartPlayWhenReady != false) {
+            // 接管移交引擎立即起播，不要等 startPlayback 的详情/playurl/字幕元数据链走完
+            // 才设 playWhenReady：详情页小窗默认 autoPlay=false，自动全屏移交过来的引擎
+            // 本来就是暂停态，等元数据就是「全屏后加载很久才自动播放」，元数据请求
+            // 失败/挂起时甚至一直不播。源已在引擎里，先播，元数据后补。
+            if (engine.playbackState == Player.STATE_ENDED) engine.seekTo(0L)
+            engine.playWhenReady = true
+            engine.play()
+            trace?.log("player:handoffImmediatePlay", "pos=${engine.currentPosition} buffered=${engine.bufferedPosition}")
+        }
         // Subtitle enabled state follows session (default from global prefs).
         if (engine.capabilities.subtitlesSupported && exo != null) {
             applySubtitleEnabled(exo)
