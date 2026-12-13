@@ -281,6 +281,8 @@ internal class VideoInlinePlayerController(
                         ),
                     )
                     activeEngine.prepare()
+                    // 倍速记忆与全屏共用同一设置，小窗新建引擎也要应用，否则设置里改的倍速小窗不生效。
+                    activeEngine.setPlaybackSpeed(BiliClient.prefs.playerSpeed)
                     activeEngine.playWhenReady = autoPlay
                     if (autoPlay) activeEngine.play()
                     preparedCid = safeCid
@@ -1157,6 +1159,8 @@ internal class VideoInlinePlayerController(
         ) { index, _ ->
             val speed = speeds.getOrNull(index) ?: return@singleChoice
             player.setPlaybackSpeed(speed)
+            // 与全屏一致写回倍速记忆，移交/重进后倍速不丢。
+            BiliClient.prefs.playerSpeed = speed
             updateProgress()
             AppToast.show(activity, "播放速度：${formatSpeed(speed)}")
         }
