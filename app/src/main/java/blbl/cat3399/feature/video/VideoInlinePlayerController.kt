@@ -11,6 +11,7 @@ import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.os.SystemClock
 import android.widget.TextView
+import androidx.lifecycle.Lifecycle
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -90,6 +91,11 @@ internal class VideoInlinePlayerController(
     private var pendingExternalPositionMs: Long? = null
     private var pendingExternalPlayWhenReady: Boolean? = null
     private var firstFrameRendered: Boolean = false
+
+    // 自动全屏按 cid 去重：记录最近一次已布防的 cid，同视频的换清晰度/后台恢复重载不再布防，
+    // 否则用户退出全屏回详情页（onResume 会重载内嵌播放器）会被反复拉回全屏。
+    private var lastAutoFullscreenCid: Long? = null
+    private var autoFullscreenPending: Boolean = false
     private var watchdogJob: Job? = null
     private var lastStartPositionMs: Long = 0L
     private var lastStream: VideoPlayStream? = null
@@ -146,6 +152,11 @@ internal class VideoInlinePlayerController(
         if (forceReload.not() && preparedCid == safeCid && engine != null && usingIjkFallback.not()) {
             if (autoPlay) engine?.play()
             return
+        }
+        // 只对新视频布防自动全屏；开关关着时也记下 cid，避免中途打开开关后当前视频被补触发。
+        if (safeCid != lastAutoFullscreenCid) {
+            lastAutoFullscreenCid = safeCid
+            autoFullscreenPending = BiliClient.prefs.playerAutoFullscreenEnabled
         }
         val useIjkPrimary = BiliClient.prefs.playerEngineKind == AppPrefs.PLAYER_ENGINE_IJK
         usingIjkFallback = useIjkPrimary
@@ -500,6 +511,8 @@ internal class VideoInlinePlayerController(
                     if (target !== engine) return
                     firstFrameRendered = true
                     watchdogJob?.cancel()
+                    // 首帧渲染即「视频加载好」：Exo/Ijk 两条引擎都走这个统一回调，在此触发自动全屏。
+                    maybeAutoFullscreen()
                     val views = attachedViews ?: return
                     views.coverImage.visibility = View.GONE
                     views.loading.visibility = View.GONE
@@ -528,6 +541,16 @@ internal class VideoInlinePlayerController(
                 }
             },
         )
+    }
+
+    private fun maybeAutoFullscreen() {
+        if (autoFullscreenPending.not()) return
+        // 先消费再判断：用户已手动进全屏（详情页不在前台）时直接放弃本次触发，
+        // 避免首帧回调迟到时再叠开一个全屏播放器。
+        autoFullscreenPending = false
+        if (BiliClient.prefs.playerAutoFullscreenEnabled.not()) return
+        if (activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED).not()) return
+        onOpenFullscreen()
     }
 
     private fun switchToIjkFallback(from: ExoPlayerEngine) {

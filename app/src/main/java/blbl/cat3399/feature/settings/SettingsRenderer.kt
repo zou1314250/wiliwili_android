@@ -380,6 +380,12 @@ class SettingsRenderer(
                         null,
                     ),
                     SettingEntry(SettingId.PlayerOpenDetailBeforePlay, "播放前打开详情页", if (prefs.playerOpenDetailBeforePlay) "开" else "关", null),
+                    SettingEntry(
+                        SettingId.PlayerAutoFullscreenEnabled,
+                        "自动全屏播放",
+                        if (prefs.playerAutoFullscreenEnabled) "开" else "关",
+                        "视频加载完成后自动进入全屏播放",
+                    ),
                     SettingEntry(SettingId.PlayerPlaybackMode, "播放模式", SettingsText.playbackModeText(prefs.playerPlaybackMode), null),
                     SettingEntry(
                         SettingId.PlayerSettingsApplyToGlobal,

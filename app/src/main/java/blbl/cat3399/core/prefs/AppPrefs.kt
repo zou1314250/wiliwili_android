@@ -645,6 +645,11 @@ class AppPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_PLAYER_OPEN_DETAIL_BEFORE_PLAY, true)
         set(value) = prefs.edit().putBoolean(KEY_PLAYER_OPEN_DETAIL_BEFORE_PLAY, value).apply()
 
+    // 默认关：开启后详情页内嵌播放器加载出首帧就自动跳全屏，会改变现有浏览习惯，必须由用户主动打开。
+    var playerAutoFullscreenEnabled: Boolean
+        get() = prefs.getBoolean(KEY_PLAYER_AUTO_FULLSCREEN_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_PLAYER_AUTO_FULLSCREEN_ENABLED, value).apply()
+
     var fullscreenEnabled: Boolean
         get() = prefs.getBoolean(KEY_FULLSCREEN, true)
         set(value) = prefs.edit().putBoolean(KEY_FULLSCREEN, value).apply()
@@ -1194,6 +1199,7 @@ class AppPrefs(context: Context) {
         private const val KEY_PLAYER_AUTO_SKIP_SERVER_BASE_URL = "player_auto_skip_server_base_url"
         private const val KEY_SPONSOR_BLOCK_PRIVATE_USER_ID = "sponsor_block_private_user_id"
         private const val KEY_PLAYER_OPEN_DETAIL_BEFORE_PLAY = "player_open_detail_before_play"
+        private const val KEY_PLAYER_AUTO_FULLSCREEN_ENABLED = "player_auto_fullscreen_enabled"
         private const val KEY_FULLSCREEN = "fullscreen_enabled"
         private const val KEY_AVOID_DISPLAY_CUTOUT = "avoid_display_cutout"
         private const val KEY_TAB_SWITCH_FOLLOWS_FOCUS = "tab_switch_follows_focus"

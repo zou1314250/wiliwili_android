@@ -1420,6 +1420,11 @@ class SettingsInteractionHandler(
                 renderer.refreshSection(entry.id)
             }
 
+            SettingId.PlayerAutoFullscreenEnabled -> {
+                prefs.playerAutoFullscreenEnabled = !prefs.playerAutoFullscreenEnabled
+                renderer.refreshSection(entry.id)
+            }
+
             SettingId.PlayerPlaybackMode -> {
                 val modeCodes = PlayerPlaybackModes.ordered
                 val options = modeCodes.map(PlayerPlaybackModes::label)
