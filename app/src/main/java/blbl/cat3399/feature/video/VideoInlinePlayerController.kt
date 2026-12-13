@@ -98,6 +98,10 @@ internal class VideoInlinePlayerController(
     private var engineHandedOff: Boolean = false
     private var engineListener: BlblPlayerEngine.Listener? = null
     private var listenerEngine: BlblPlayerEngine? = null
+    // AnalyticsListener 匿名对象捕获了 controller（进而 activity），移交/释放引擎时必须摘掉，
+    // 否则全屏播放期间详情页被引擎强引用无法回收，回调还会写回已移交的详情页状态。
+    private var analyticsListener: AnalyticsListener? = null
+    private var analyticsEngine: ExoPlayerEngine? = null
 
     // 自动全屏按 cid 去重：记录最近一次已布防的 cid，同视频的换清晰度/后台恢复重载不再布防，
     // 否则用户退出全屏回详情页（onResume 会重载内嵌播放器）会被反复拉回全屏。
@@ -502,6 +506,7 @@ internal class VideoInlinePlayerController(
         watchdogJob = null
         activity.window?.decorView?.removeCallbacks(progressRunnable)
         detachEngineListener()
+        detachAnalyticsListener()
         attachedViews?.playerView?.player = null
         engine?.release()
         engine = null
@@ -519,7 +524,15 @@ internal class VideoInlinePlayerController(
         releaseActiveEngine()
         val created = ExoPlayerEngine(activity)
         exoPlayer = created.exoPlayer
-        created.exoPlayer.addAnalyticsListener(
+        installAnalyticsListener(created)
+        installEngineListener(created)
+        engine = created
+        return created
+    }
+
+    private fun installAnalyticsListener(target: ExoPlayerEngine) {
+        detachAnalyticsListener()
+        val listener =
             object : AnalyticsListener {
                 override fun onVideoDecoderInitialized(
                     eventTime: AnalyticsListener.EventTime,
@@ -529,11 +542,17 @@ internal class VideoInlinePlayerController(
                 ) {
                     actualDecoderName = decoderName
                 }
-            },
-        )
-        installEngineListener(created)
-        engine = created
-        return created
+            }
+        analyticsListener = listener
+        analyticsEngine = target
+        target.exoPlayer.addAnalyticsListener(listener)
+    }
+
+    private fun detachAnalyticsListener() {
+        val target = analyticsEngine ?: return
+        analyticsListener?.let { target.exoPlayer.removeAnalyticsListener(it) }
+        analyticsListener = null
+        analyticsEngine = null
     }
 
     private fun ensureIjkEngine(): IjkPlayerEngine {
@@ -620,6 +639,7 @@ internal class VideoInlinePlayerController(
         // 先摘监听和渲染面再移交：移交瞬间同一引擎不能同时挂两个 Surface，
         // 详情页监听也不能在全屏播放期间继续收到回调。
         detachEngineListener()
+        detachAnalyticsListener()
         attachedViews?.playerView?.player = null
         attachedEngine = null
         playbackJob?.cancel()
@@ -662,6 +682,7 @@ internal class VideoInlinePlayerController(
         engineHandedOff = false
         releasedForBackground = false
         installEngineListener(reclaimed)
+        (reclaimed as? ExoPlayerEngine)?.let { installAnalyticsListener(it) }
         attachViews()
         attachedViews?.coverImage?.visibility = View.GONE
         attachedViews?.loading?.visibility = View.GONE
@@ -725,6 +746,7 @@ internal class VideoInlinePlayerController(
 
     private fun releaseActiveEngine() {
         detachEngineListener()
+        detachAnalyticsListener()
         attachedViews?.playerView?.player = null
         (engine as? IjkPlayerEngine)?.setVideoSurface(null)
         engine?.release()

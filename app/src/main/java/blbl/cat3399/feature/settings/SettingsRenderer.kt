@@ -387,6 +387,8 @@ class SettingsRenderer(
                         "视频加载完成后自动进入全屏播放",
                     ),
                     SettingEntry(SettingId.PlayerPlaybackMode, "播放模式", SettingsText.playbackModeText(prefs.playerPlaybackMode), null),
+                    // PlayerStyle 此前只有 SettingId/交互/文案、渲染列表漏挂，设置页根本点不到。
+                    SettingEntry(SettingId.PlayerStyle, SettingsText.playerStyleTitle(), SettingsText.playerStyleText(prefs.playerStyle), null),
                     SettingEntry(
                         SettingId.PlayerSettingsApplyToGlobal,
                         "播放器设置应用到全局",
