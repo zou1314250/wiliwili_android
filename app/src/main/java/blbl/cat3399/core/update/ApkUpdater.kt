@@ -29,17 +29,18 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 object ApkUpdater {
-    // 主更新源：Gitee Releases；GitHub 作为失败回退。
-    // 每次发布时需同时上传固定文件名的 APK（blbl-latest-debug.apk / blbl-latest-release.apk）。
-    private const val REPO_OWNER = "anhuihl"
+    // 更新源：zou 的 fork（GitHub Releases）。上游 Gitee/GitHub 源已移除，
+    // 否则 App 内检查更新拿到的仍是上游版，不含 fork 的改动。
+    // 每次发布上传 wiliwili-android-<version>.apk，并附固定名 wiliwili-latest-debug.apk
+    // 供 TEST_APK_URL 的 latest/download 直链使用。
+    private const val REPO_OWNER = "zou1314250"
     private const val REPO_NAME = "wiliwili_android"
-    private const val GITEE_BASE = "https://gitee.com/$REPO_OWNER/$REPO_NAME"
-    private const val RELEASES_BASE = "$GITEE_BASE/releases"
+    private const val GITHUB_BASE = "https://github.com/$REPO_OWNER/$REPO_NAME"
+    private const val RELEASES_BASE = "$GITHUB_BASE/releases"
     private const val DEBUG_APK_URL = "$RELEASES_BASE/latest/download/wiliwili-latest-debug.apk"
-    private const val RELEASE_APK_URL = "$RELEASES_BASE/latest/download/wiliwili-latest-release.apk"
+    private const val RELEASE_APK_URL = "$RELEASES_BASE/latest/download/wiliwili-latest-debug.apk"
     private const val CHANGELOG_URL = "$RELEASES_BASE/latest/download/CHANGELOG.md"
-    private const val LATEST_RELEASE_API = "https://gitee.com/api/v5/repos/$REPO_OWNER/$REPO_NAME/releases/latest"
-    private const val GITHUB_FALLBACK_LATEST_API = "https://api.github.com/repos/1182980735/wiliwili_android/releases/latest"
+    private const val LATEST_RELEASE_API = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest"
     val TEST_APK_URL: String
         get() = if (BuildConfig.DEBUG) DEBUG_APK_URL else RELEASE_APK_URL
     val TEST_CHANGELOG_URL: String
@@ -117,7 +118,7 @@ object ApkUpdater {
         url: String? = null,
     ): RemoteUpdate {
         return withContext(Dispatchers.IO) {
-            val endpoints = if (url == null) listOf(LATEST_RELEASE_API, GITHUB_FALLBACK_LATEST_API) else listOf(url)
+            val endpoints = if (url == null) listOf(LATEST_RELEASE_API) else listOf(url)
             var lastError: Throwable? = null
             for (endpoint in endpoints) {
                 val maxAttempts = if (url == null) 1 else 3
@@ -156,13 +157,7 @@ object ApkUpdater {
             val body = r.body ?: error("empty body")
             val raw = body.string()
             if (raw.trimStart().startsWith("{")) {
-                val fallbackBase =
-                    if (url.contains("github.com", ignoreCase = true)) {
-                        "https://github.com/1182980735/wiliwili_android/releases"
-                    } else {
-                        RELEASES_BASE
-                    }
-                return parseGithubRelease(raw, fallbackBase)
+                return parseGithubRelease(raw, RELEASES_BASE)
             }
             return parseChangelog(raw)
         }
@@ -173,8 +168,8 @@ object ApkUpdater {
         fallbackReleaseBase: String = RELEASES_BASE,
     ): RemoteUpdate {
         val root = JSONObject(raw)
-        check(root.optBoolean("draft", false).not()) { "最新 Gitee Release 仍是草稿" }
-        check(root.optBoolean("prerelease", false).not()) { "最新 Gitee Release 是预发布版本" }
+        check(root.optBoolean("draft", false).not()) { "最新 Release 仍是草稿" }
+        check(root.optBoolean("prerelease", false).not()) { "最新 Release 是预发布版本" }
         val versionName = root.optString("tag_name", "").trim().removePrefix("v")
         check(versionName.isNotBlank()) { "Release 缺少 tag_name" }
         val assets = root.optJSONArray("assets") ?: JSONArray()
@@ -188,7 +183,7 @@ object ApkUpdater {
             if (apkUrl == null) apkUrl = url
             if (name.startsWith("wiliwili-android-", ignoreCase = true)) preferredApkUrl = url
         }
-        check(preferredApkUrl != null || apkUrl != null) { "最新 Gitee Release 没有 APK 资产" }
+        check(preferredApkUrl != null || apkUrl != null) { "最新 Release 没有 APK 资产" }
         val resolvedApkUrl = preferredApkUrl ?: apkUrl
         AppLog.i("Update", "latest release=$versionName apk=$resolvedApkUrl")
         return RemoteUpdate(
