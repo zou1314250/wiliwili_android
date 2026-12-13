@@ -666,6 +666,10 @@ internal class VideoInlinePlayerController(
         attachedViews?.coverImage?.visibility = View.GONE
         attachedViews?.loading?.visibility = View.GONE
         attachedViews?.danmakuView?.notifySeek(reclaimed.currentPosition.coerceAtLeast(0L))
+        // 防御：交还的引擎若被 stop 回 IDLE，先 prepare 再恢复播放状态，否则小窗播不起来。
+        if (reclaimed.playbackState == Player.STATE_IDLE) {
+            reclaimed.prepare()
+        }
         // 全屏返回的进度/播放状态以结果回调为准；引擎本身已在正确位置时 seek 是无操作量级。
         applyPendingExternalState(reclaimed)
         scheduleProgress()

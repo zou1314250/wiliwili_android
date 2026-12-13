@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.view.View
 import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.Player
 import blbl.cat3399.core.api.BiliApi
 import blbl.cat3399.core.api.video.VideoDetail
 import blbl.cat3399.core.api.video.VideoPlayStream
@@ -189,6 +190,7 @@ private suspend fun PlayerActivity.loadVideoShotAfterFirstFrame(
 internal fun PlayerActivity.resetPlaybackStateForNewMedia(
     engine: BlblPlayerEngine,
     preservePartsList: Boolean,
+    preserveAdoptedEngine: Boolean = false,
 ) {
     cancelPlayUrlAutoRefresh(reason = "new_media")
     traceFirstFrameLogged = false
@@ -293,7 +295,12 @@ internal fun PlayerActivity.resetPlaybackStateForNewMedia(
     lastPickedDash = null
     seamlessQualitySwitchDisabledForPlayback = false
     pendingResolutionSuccessHintQn = null
-    engine.stop()
+    // 移交接管的引擎不能 stop：stop 后引擎回 IDLE，后面免 setSource 续播路径又跳过
+    // prepare，只设 playWhenReady 永远播不起来（自动全屏不能播放的根因）。
+    // 源不一致时后面会 setSource+prepare 重设，不需要先 stop。
+    if (!preserveAdoptedEngine) {
+        engine.stop()
+    }
     (engine as? ExoPlayerEngine)?.exoPlayer?.let { applySubtitleEnabled(it) }
     applyPlaybackMode(engine)
     updateSubtitleButton()
@@ -389,6 +396,7 @@ internal fun PlayerActivity.startPlayback(
     resetPlaybackStateForNewMedia(
         engine = engine,
         preservePartsList = startFromList == PlayerVideoListKind.PARTS,
+        preserveAdoptedEngine = handoff != null,
     )
     updateTopTitleUi(placeholder = initialTitle)
     var titleHintShown = false
@@ -662,6 +670,11 @@ internal fun PlayerActivity.startPlayback(
                 if (reuseAdoptedSource) {
                     // 引擎已在播同一源：不 prepare，只在目标进度与当前位置差太多时才 seek，
                     // 避免无谓的缓冲中断。initialPositionMs 来自小窗进度时通常与当前位置接近。
+                    // 防御：引擎若被任何路径 stop 回 IDLE，必须重新 prepare，否则 playWhenReady 无效。
+                    if (engine.playbackState == Player.STATE_IDLE) {
+                        trace?.log("player:handoffReprepare", "reason=engine_idle")
+                        engine.prepare()
+                    }
                     val targetPositionMs = initialPositionMs?.takeIf { it > 0L }
                     if (targetPositionMs != null &&
                         kotlin.math.abs(targetPositionMs - engine.currentPosition) > 1_500L

@@ -2212,7 +2212,8 @@ class PlayerActivity : BaseActivity() {
     override fun finish() {
         exitTraceStart("finish()")
         val resultPositionMs = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
-        val resultPlayWhenReady = player?.isPlaying == true
+        // 缓冲中 isPlaying 为 false 但播放意图在，返回小窗应继续播，不能只看 isPlaying。
+        val resultPlayWhenReady = player?.isPlaying == true || player?.playWhenReady == true
         setResult(
             RESULT_OK,
             Intent()
