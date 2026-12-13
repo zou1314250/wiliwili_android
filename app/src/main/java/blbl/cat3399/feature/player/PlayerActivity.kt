@@ -2209,6 +2209,42 @@ class PlayerActivity : BaseActivity() {
         }
     }
 
+    /**
+     * 退出全屏时把 Exo 引擎交还移交持有者，详情页小窗认领后直接续播不重载。
+     * 在 finish() 时调用（早于详情页 onResume），onDestroy 里再调一次作兜底；
+     * 交还后 player 置空，重复调用无操作。PiP/后台播放/配置变更/番剧不交还。
+     */
+    private fun depositEngineBackForHandoff() {
+        val depositEngine = player as? ExoPlayerEngine ?: return
+        if (isChangingConfigurations || currentCid <= 0L || currentEpId != null || pipActive || backgroundPlaybackRequested) {
+            return
+        }
+        engineListener?.let { listener -> depositEngine.removeListener(listener) }
+        engineListener = null
+        analyticsListener?.let { listener -> depositEngine.exoPlayer.removeAnalyticsListener(listener) }
+        analyticsListener = null
+        if (::binding.isInitialized) {
+            binding.playerView.player = null
+        }
+        val picked = lastPickedDash
+        PlayerEngineHandoff.deposit(
+            PlayerEngineHandoff.Entry(
+                engine = depositEngine,
+                bvid = currentBvid,
+                aid = currentAid,
+                cid = currentCid,
+                qn = picked?.qn ?: session.actualQn,
+                codecid = picked?.codecid ?: 0,
+                audioId = picked?.audioId ?: session.actualAudioId,
+                playable = picked,
+                fromInline = false,
+            ),
+        )
+        trace?.log("player:handoffDepositBack", "cid=$currentCid")
+        adoptedHandoff = null
+        player = null
+    }
+
     override fun finish() {
         exitTraceStart("finish()")
         val resultPositionMs = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
@@ -2226,6 +2262,11 @@ class PlayerActivity : BaseActivity() {
             "isFinishing=${if (isFinishing) 1 else 0} cleanupRequested=${if (exitCleanupRequested) 1 else 0} cleanupReason=${exitCleanupReason.orEmpty()}",
         )
         requestExitCleanup(reason = "finish")
+        // 必须在 finish 时就交还引擎：详情页 onResume 先于本页 onDestroy 执行，
+        // 等 onDestroy 才 deposit，详情页认领不到会新建第二个引擎重载，
+        // 双引擎抢硬件解码器，小窗报「硬解异常」切软解。提前交还后 player 置空，
+        // 后续 onPause/onStop/onDestroy 对引擎的操作全部变 no-op，不会误停小窗。
+        depositEngineBackForHandoff()
         if (exitTraceStartAtMs > 0L) {
             exitTraceLog("finish:beforeSuper", "isFinishing=${if (isFinishing) 1 else 0}")
         }
@@ -2297,41 +2338,19 @@ class PlayerActivity : BaseActivity() {
         if (exitTraceStartAtMs > 0L) {
             exitTraceLog("onDestroy:preRelease", "cost=${preReleaseCostMs}ms")
         }
-        // 退出全屏时把 Exo 引擎交还移交持有者，详情页小窗认领后直接续播不重载；
-        // 摘掉本页监听避免回调打进已销毁页面。PiP/后台播放/配置变更/番剧不交还，走原释放。
-        engineListener?.let { listener -> player?.removeListener(listener) }
-        engineListener = null
-        val exoForAnalytics = (player as? ExoPlayerEngine)?.exoPlayer
-        analyticsListener?.let { listener -> exoForAnalytics?.removeAnalyticsListener(listener) }
-        analyticsListener = null
-        val depositEngine = player as? ExoPlayerEngine
-        val canDepositBack =
-            depositEngine != null &&
-                isFinishing &&
-                !isChangingConfigurations &&
-                currentCid > 0L &&
-                currentEpId == null &&
-                !pipActive &&
-                !backgroundPlaybackRequested
+        // 引擎交还已在 finish() 时完成，这里兜底没走 finish 的销毁路径；
+        // 交还不了（PiP/后台/番剧/Ijk 等）才真正释放。摘监听在交还方法内做。
         trace?.log("exo:release:start")
         val releaseStart = SystemClock.elapsedRealtime()
-        if (canDepositBack && depositEngine != null) {
-            val picked = lastPickedDash
-            PlayerEngineHandoff.deposit(
-                PlayerEngineHandoff.Entry(
-                    engine = depositEngine,
-                    bvid = currentBvid,
-                    aid = currentAid,
-                    cid = currentCid,
-                    qn = picked?.qn ?: session.actualQn,
-                    codecid = picked?.codecid ?: 0,
-                    audioId = picked?.audioId ?: session.actualAudioId,
-                    playable = picked,
-                    fromInline = false,
-                ),
-            )
-            trace?.log("player:handoffDepositBack", "cid=$currentCid")
-        } else {
+        if (isFinishing) {
+            depositEngineBackForHandoff()
+        }
+        if (player != null) {
+            engineListener?.let { listener -> player?.removeListener(listener) }
+            engineListener = null
+            val exoForAnalytics = (player as? ExoPlayerEngine)?.exoPlayer
+            analyticsListener?.let { listener -> exoForAnalytics?.removeAnalyticsListener(listener) }
+            analyticsListener = null
             player?.release()
         }
         adoptedHandoff = null

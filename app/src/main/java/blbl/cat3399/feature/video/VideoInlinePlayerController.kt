@@ -460,6 +460,9 @@ internal class VideoInlinePlayerController(
             engineHandedOff = false
             releasedForBackground = false
             val cid = lastCid ?: return
+            // 认领失败要重载新引擎前，先清掉同 cid 的暂存旧引擎，
+            // 否则双引擎同时占硬件解码器，新引擎会报硬解异常切软解。
+            PlayerEngineHandoff.discardIfCid(cid, reason = "inline_resume_reload")
             if (cid <= 0L || lastBvid.isBlank()) return
             prepare(
                 bvid = lastBvid,
