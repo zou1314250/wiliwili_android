@@ -31,6 +31,12 @@ internal object PlayerEngineHandoff {
         val playable: Playable?,
         /** true=详情页小窗移交进全屏；false=全屏退出时交还。 */
         val fromInline: Boolean,
+        /**
+         * 移交瞬间的播放意图（用户没手动暂停时为 true）。
+         * 退出清理会先 pause 引擎，认领方不能只看引擎当前状态判断该不该续播，
+         * 必须以移交时保存的意图为准；用户手动暂停时为 false，认领后保持暂停。
+         */
+        val playWhenReady: Boolean = true,
         val depositedAtElapsedMs: Long = SystemClock.elapsedRealtime(),
     )
 

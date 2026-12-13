@@ -287,6 +287,9 @@ internal class VideoInlinePlayerController(
                     if (autoPlay) activeEngine.play()
                     preparedCid = safeCid
                     applyPendingExternalState(activeEngine)
+                    // controls 先置可见再触发自动全屏：移交成功会提前 return 跳过后面的
+                    // UI 初始化，退出全屏认领回来时全屏/清晰度等按钮不能是消失状态。
+                    views.controls.visibility = View.VISIBLE
                     // 自动全屏不等首帧：媒体源已设好就立即移交进全屏，缓冲在全屏页继续，
                     // 省掉小窗先加载渲染、再跳全屏重载的那一段。首帧回调里仍保留兜底触发。
                     maybeAutoFullscreen()
@@ -439,14 +442,19 @@ internal class VideoInlinePlayerController(
         }
     }
 
-    private fun applyPendingExternalState(player: BlblPlayerEngine) {
+    private fun applyPendingExternalState(
+        player: BlblPlayerEngine,
+        fallbackPlayWhenReady: Boolean? = null,
+    ) {
         val position = pendingExternalPositionMs
         if (position != null) {
             player.seekTo(position)
             lastPlaybackPositionMs = position
             pendingExternalPositionMs = null
         }
-        val playWhenReady = pendingExternalPlayWhenReady
+        // 结果回调的播放状态优先；回调没到/被 cid 校验拦下时用移交 Entry 保存的意图兜底，
+        // 否则退出清理 pause 过的引擎认领回来会一直停在暂停。
+        val playWhenReady = pendingExternalPlayWhenReady ?: fallbackPlayWhenReady
         if (playWhenReady != null) {
             player.playWhenReady = playWhenReady
             if (playWhenReady) player.play() else player.pause()
@@ -664,6 +672,7 @@ internal class VideoInlinePlayerController(
                 audioId = audioId,
                 playable = playable,
                 fromInline = true,
+                playWhenReady = activeEngine.isPlaying || activeEngine.playWhenReady,
             ),
         )
         engine = null
@@ -691,13 +700,26 @@ internal class VideoInlinePlayerController(
         attachViews()
         attachedViews?.coverImage?.visibility = View.GONE
         attachedViews?.loading?.visibility = View.GONE
+        // 恢复小窗 OSD：自动全屏在 prepare 阶段就移交，controls 可见性那段 UI 初始化
+        // 被提前 return 跳过，认领时不补的话全屏/清晰度等按钮会一直消失。
+        attachedViews?.let { views ->
+            views.controls.visibility = View.VISIBLE
+            views.controls.bringToFront()
+            views.quickActions.visibility = View.GONE
+            views.quickActions.bringToFront()
+            views.danmakuView.visibility =
+                if (BiliClient.prefs.danmakuEnabled) View.VISIBLE else View.GONE
+            views.coverPlay.visibility = if (reclaimed.isPlaying) View.GONE else View.VISIBLE
+            views.coverPlay.bringToFront()
+            updateOsdLabels(views)
+        }
         attachedViews?.danmakuView?.notifySeek(reclaimed.currentPosition.coerceAtLeast(0L))
         // 防御：交还的引擎若被 stop 回 IDLE，先 prepare 再恢复播放状态，否则小窗播不起来。
         if (reclaimed.playbackState == Player.STATE_IDLE) {
             reclaimed.prepare()
         }
         // 全屏返回的进度/播放状态以结果回调为准；引擎本身已在正确位置时 seek 是无操作量级。
-        applyPendingExternalState(reclaimed)
+        applyPendingExternalState(reclaimed, fallbackPlayWhenReady = entry.playWhenReady)
         scheduleProgress()
         startInlineProgressReporting()
         AppLog.i(

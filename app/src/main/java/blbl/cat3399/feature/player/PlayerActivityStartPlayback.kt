@@ -576,6 +576,9 @@ internal fun PlayerActivity.startPlayback(
                     subtitleAvailable = false
                 }
                 (binding.recyclerSettings.adapter as? PlayerSettingsAdapter)?.let { refreshSettings(it) }
+                // 元数据回来后再刷一次 OSD 按钮可见性：接管移交时画面先续播、
+                // 元数据后到，清晰度/字幕等按钮不能停留在元数据未就绪时的状态。
+                applyOsdButtonsVisibility()
                 (engine as? ExoPlayerEngine)?.exoPlayer?.let { applySubtitleEnabled(it) }
 
                 trace?.log("player:setSource:start", "kind=${engine.kind.prefValue}")

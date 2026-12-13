@@ -377,6 +377,13 @@ class PlayerActivity : BaseActivity() {
     internal var sleepTimerJob: Job? = null
     internal var sleepTimerMinutes: Int = 0
     private var exitCleanupRequested: Boolean = false
+
+    /**
+     * 退出清理 pause 之前捕获的播放意图。返回键路径先 requestExitCleanup（pause）
+     * 再 finish()，finish 里再读引擎状态只会读到已暂停，回传给详情页就成了自动暂停；
+     * 必须以清理前的意图为准。用户手动暂停时捕获到 false，退出后保持暂停。
+     */
+    private var exitPlayWhenReady: Boolean? = null
     private var exitCleanupReason: String? = null
     private var exitTraceStartAtMs: Long = 0L
     private var exitTraceStartTrigger: String? = null
@@ -649,6 +656,8 @@ class PlayerActivity : BaseActivity() {
     private fun requestExitCleanup(reason: String) {
         if (reason.isNotBlank()) exitTraceStart("cleanup:$reason")
         if (exitCleanupRequested) return
+        // pause 之前先捕获播放意图，finish 回传与引擎交还都以它为准。
+        exitPlayWhenReady = player?.isPlaying == true || player?.playWhenReady == true
         exitCleanupRequested = true
         exitCleanupReason = reason
         transientPlaybackResumeRequested = null
@@ -2238,6 +2247,9 @@ class PlayerActivity : BaseActivity() {
                 audioId = picked?.audioId ?: session.actualAudioId,
                 playable = picked,
                 fromInline = false,
+                playWhenReady =
+                    exitPlayWhenReady
+                        ?: (depositEngine.isPlaying || depositEngine.playWhenReady),
             ),
         )
         trace?.log("player:handoffDepositBack", "cid=$currentCid")
@@ -2249,7 +2261,9 @@ class PlayerActivity : BaseActivity() {
         exitTraceStart("finish()")
         val resultPositionMs = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
         // 缓冲中 isPlaying 为 false 但播放意图在，返回小窗应继续播，不能只看 isPlaying。
-        val resultPlayWhenReady = player?.isPlaying == true || player?.playWhenReady == true
+        // 返回键路径在 finish 前已做退出清理 pause，必须优先用清理前捕获的意图。
+        val resultPlayWhenReady =
+            exitPlayWhenReady ?: (player?.isPlaying == true || player?.playWhenReady == true)
         setResult(
             RESULT_OK,
             Intent()
