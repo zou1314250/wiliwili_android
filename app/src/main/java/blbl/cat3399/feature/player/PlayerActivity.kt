@@ -100,6 +100,7 @@ import blbl.cat3399.feature.player.engine.ExoPlayerEngine
 import blbl.cat3399.feature.player.engine.IjkPlayerEngine
 import blbl.cat3399.feature.player.engine.IjkPlayerPlugin
 import blbl.cat3399.feature.player.engine.IjkPlayerPluginUi
+import blbl.cat3399.feature.player.engine.PlayerEngineHandoff
 import blbl.cat3399.feature.player.engine.PlayerEngineKind
 import blbl.cat3399.feature.player.engine.PlaybackSource
 import blbl.cat3399.feature.settings.SettingsActivity
@@ -158,6 +159,11 @@ class PlayerActivity : BaseActivity() {
 
     /** 播放器引擎实例 */
     internal var player: BlblPlayerEngine? = null
+
+    /** 从详情页小窗移交接管的引擎上下文；startPlayback 用它判断能否免 setSource 直接续播。 */
+    internal var adoptedHandoff: PlayerEngineHandoff.Entry? = null
+    private var engineListener: BlblPlayerEngine.Listener? = null
+    private var analyticsListener: AnalyticsListener? = null
     private var ijkRenderView: View? = null
     private var ijkTextureSurface: Surface? = null
     internal var pendingStartPositionMs: Long? = null
@@ -910,8 +916,26 @@ class PlayerActivity : BaseActivity() {
         }
 
         val desiredEngineKind = session.engineKind
+        // 优先认领详情页小窗移交的引擎：同一实例续播，缓冲和解码状态全保留。
+        // 引擎切换重进（sessionOverride）时必须类型一致，否则认领会释放旧引擎走新建。
+        val claimedHandoff =
+            if (epIdExtra == null && cidExtra != null) {
+                PlayerEngineHandoff.claim(
+                    bvid = bvid,
+                    aid = aidExtra,
+                    cid = cidExtra,
+                    requiredKind = if (sessionOverrideJson != null) desiredEngineKind else null,
+                )
+            } else {
+                // 本次打开无法认领移交引擎（番剧/无 cid）：丢弃暂存，避免它在后台与全屏双播。
+                PlayerEngineHandoff.discard(reason = "player_unclaimable_intent")
+                null
+            }
+        adoptedHandoff = claimedHandoff
         val engineKind =
-            if (desiredEngineKind == PlayerEngineKind.IjkPlayer && !IjkPlayerPlugin.isInstalled(this)) {
+            if (claimedHandoff != null) {
+                claimedHandoff.engine.kind
+            } else if (desiredEngineKind == PlayerEngineKind.IjkPlayer && !IjkPlayerPlugin.isInstalled(this)) {
                 val status = IjkPlayerPlugin.status(this)
                 val text =
                     if (status == IjkPlayerPlugin.InstallStatus.NeedsUpdate) {
@@ -932,7 +956,10 @@ class PlayerActivity : BaseActivity() {
         }
         updatePersistentBottomProgressBarVisibility()
         val engine: BlblPlayerEngine =
-            when (engineKind) {
+            if (claimedHandoff != null) {
+                trace?.log("player:handoffAdopted", "cid=${claimedHandoff.cid} qn=${claimedHandoff.qn} fromInline=${claimedHandoff.fromInline}")
+                claimedHandoff.engine
+            } else when (engineKind) {
                 PlayerEngineKind.IjkPlayer -> {
                     IjkPlayerEngine(context = this)
                 }
@@ -966,12 +993,15 @@ class PlayerActivity : BaseActivity() {
             configureSubtitleView()
         }
         engine.setPlaybackSpeed(session.playbackSpeed)
+        // 移交接管的引擎创建时没带全屏会话的音量平衡设置，接管后补上保持听感一致。
+        (engine as? ExoPlayerEngine)?.setAudioBalanceLevel(session.audioBalanceLevel)
         applyPlaybackMode(engine)
         // Subtitle enabled state follows session (default from global prefs).
         if (engine.capabilities.subtitlesSupported && exo != null) {
             applySubtitleEnabled(exo)
         }
-        engine.addListener(
+        // 监听器存字段：退出交还引擎给详情页时必须摘掉，否则回调会打进已销毁的全屏页。
+        val playerEngineListener =
             object : BlblPlayerEngine.Listener {
                 override fun onPlayerError(error: Throwable) {
                     cancelStallRecovery()
@@ -1115,10 +1145,11 @@ class PlayerActivity : BaseActivity() {
                     traceFirstFrameLogged = true
                     trace?.log("ijk:firstFrame", "pos=${engine.currentPosition}ms")
                 }
-            },
-        )
+            }
+        engineListener = playerEngineListener
+        engine.addListener(playerEngineListener)
 
-        exo?.addAnalyticsListener(
+        val playerAnalyticsListener =
             object : AnalyticsListener {
             override fun onVideoDecoderInitialized(
                 eventTime: EventTime,
@@ -1158,8 +1189,9 @@ class PlayerActivity : BaseActivity() {
                 traceFirstFrameLogged = true
                 trace?.log("exo:firstFrame", "pos=${engine.currentPosition}ms")
             }
-        },
-        )
+            }
+        analyticsListener = playerAnalyticsListener
+        exo?.addAnalyticsListener(playerAnalyticsListener)
 
         val settingsAdapter = PlayerSettingsAdapter { item -> handleSettingsItemClick(item) }
         binding.recyclerSettings.adapter = settingsAdapter
@@ -2264,9 +2296,44 @@ class PlayerActivity : BaseActivity() {
         if (exitTraceStartAtMs > 0L) {
             exitTraceLog("onDestroy:preRelease", "cost=${preReleaseCostMs}ms")
         }
+        // 退出全屏时把 Exo 引擎交还移交持有者，详情页小窗认领后直接续播不重载；
+        // 摘掉本页监听避免回调打进已销毁页面。PiP/后台播放/配置变更/番剧不交还，走原释放。
+        engineListener?.let { listener -> player?.removeListener(listener) }
+        engineListener = null
+        val exoForAnalytics = (player as? ExoPlayerEngine)?.exoPlayer
+        analyticsListener?.let { listener -> exoForAnalytics?.removeAnalyticsListener(listener) }
+        analyticsListener = null
+        val depositEngine = player as? ExoPlayerEngine
+        val canDepositBack =
+            depositEngine != null &&
+                isFinishing &&
+                !isChangingConfigurations &&
+                currentCid > 0L &&
+                currentEpId == null &&
+                !pipActive &&
+                !backgroundPlaybackRequested
         trace?.log("exo:release:start")
         val releaseStart = SystemClock.elapsedRealtime()
-        player?.release()
+        if (canDepositBack && depositEngine != null) {
+            val picked = lastPickedDash
+            PlayerEngineHandoff.deposit(
+                PlayerEngineHandoff.Entry(
+                    engine = depositEngine,
+                    bvid = currentBvid,
+                    aid = currentAid,
+                    cid = currentCid,
+                    qn = picked?.qn ?: session.actualQn,
+                    codecid = picked?.codecid ?: 0,
+                    audioId = picked?.audioId ?: session.actualAudioId,
+                    playable = picked,
+                    fromInline = false,
+                ),
+            )
+            trace?.log("player:handoffDepositBack", "cid=$currentCid")
+        } else {
+            player?.release()
+        }
+        adoptedHandoff = null
         val releaseCostMs = SystemClock.elapsedRealtime() - releaseStart
         trace?.log("exo:release:done")
         if (exitTraceStartAtMs > 0L) {

@@ -405,7 +405,8 @@ internal class ExoPlayerEngine(
             is PlaybackSource.Live -> {
                 val url = source.url.trim()
                 val uri = Uri.parse(url)
-                val factory = createCdnFactory(DebugStreamKind.MAIN, urlCandidates = listOf(url))
+                // 直播播放列表必须实时拉取，走磁盘缓存会拿到过期列表，故不缓存。
+                val factory = createCdnFactory(DebugStreamKind.MAIN, urlCandidates = listOf(url), cacheable = false)
 
                 val isM3u8 = url.substringBefore('?').trim().lowercase(Locale.US).endsWith(".m3u8")
                 if (isM3u8) {
@@ -459,6 +460,7 @@ internal class ExoPlayerEngine(
         kind: DebugStreamKind,
         urlCandidates: List<String>? = null,
         mediaRequestProfile: VideoMediaRequestProfile = VideoMediaRequestProfile.WEB,
+        cacheable: Boolean = true,
     ): DataSource.Factory {
         val listener =
             object : TransferListener {
@@ -491,8 +493,15 @@ internal class ExoPlayerEngine(
                 .filter { it.isNotBlank() }
                 .distinct()
                 .map { Uri.parse(it) }
-        if (uris.size <= 1) return upstream
-        return CdnFailoverDataSourceFactory(upstreamFactory = upstream, state = CdnFailoverState(kind = kind, candidates = uris))
+        val networkFactory: DataSource.Factory =
+            if (uris.size <= 1) {
+                upstream
+            } else {
+                CdnFailoverDataSourceFactory(upstreamFactory = upstream, state = CdnFailoverState(kind = kind, candidates = uris))
+            }
+        // 缓存包在 CDN failover 之外：命中时不发网络请求，未命中时 failover 换 host 拉到的
+        // 字节与原地址一致，存回同一 key 下没问题；小窗/全屏/切集因此能共享已缓冲数据。
+        return if (cacheable) MediaCacheProvider.wrap(appContext, networkFactory) else networkFactory
     }
 
     private fun buildMerged(

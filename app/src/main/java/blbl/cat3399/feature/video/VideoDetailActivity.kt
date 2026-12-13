@@ -1326,6 +1326,10 @@ class VideoDetailActivity : BaseActivity() {
         }
 
         val startMs = inlinePlayerController?.currentPositionMs()?.takeIf { it >= 0L }
+        // 先移交内嵌引擎，全屏接管同一实例续播；移交不了（Ijk/未加载好）走原重建路径，
+        // EXTRA_FORCE_START_POSITION_MS 仍作为回退时的进度继承。
+        // cid 为空时全屏侧无法认领校验，不能移交，否则引擎会在后台与全屏双播。
+        if (cid != null) inlinePlayerController?.handoffEngineForFullscreen()
         playerResultLauncher.launch(
             Intent(this, PlayerActivity::class.java)
                 .putExtra(PlayerActivity.EXTRA_BVID, safeBvid)

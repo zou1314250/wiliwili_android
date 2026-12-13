@@ -317,6 +317,9 @@ internal fun PlayerActivity.startPlayback(
     val pendingPlayWhenReady = pendingStartPlayWhenReady
     pendingStartPositionMs = null
     pendingStartPlayWhenReady = null
+    // 移交上下文只对首次 startPlayback 有效，消费掉避免切集后误判免加载。
+    val handoff = adoptedHandoff
+    adoptedHandoff = null
     val prevBvid = currentBvid.trim()
     val prevAid = currentAid?.takeIf { it > 0 }
     val safeBvid = bvid?.trim().orEmpty()
@@ -573,20 +576,44 @@ internal fun PlayerActivity.startPlayback(
                     AppToast.showLong(this@startPlayback, "IjkPlayer 内核仅支持 DASH（音视频分离）流，请切回 ExoPlayer")
                     return@launch
                 }
+                // 移交接管且媒体源与小窗一致（同 cid/清晰度/编码/音频轨、无字幕要挂）时，
+                // 引擎里已经是这个源且缓冲还在，跳过 setSource+prepare 直接续播；
+                // 不一致（全屏偏好更高清晰度、要挂字幕等）仍在同一引擎上重设源，靠共享缓存加速。
+                val reuseAdoptedSource =
+                    handoff != null &&
+                        handoff.cid == cid &&
+                        subtitleConfig == null &&
+                        when (playable) {
+                            is Playable.Dash ->
+                                playable.qn == handoff.qn &&
+                                    playable.codecid == handoff.codecid &&
+                                    playable.audioId == handoff.audioId
+                            is Playable.VideoOnly ->
+                                playable.qn == handoff.qn && playable.codecid == handoff.codecid
+                            is Playable.Progressive -> handoff.qn == 0
+                        }
+                if (reuseAdoptedSource) {
+                    trace?.log(
+                        "player:handoffReuseSource",
+                        "cid=$cid qn=${handoff?.qn} pos=${engine.currentPosition} buffered=${engine.bufferedPosition}",
+                    )
+                }
                 when (playable) {
                     is Playable.Dash -> {
                         lastPickedDash = playable
                         debug.cdnHost = runCatching { Uri.parse(playable.videoUrl).host }.getOrNull()
                         logPickedPlayable(source = "start", playable = playable)
-                        engine.setSource(
-                            PlaybackSource.Vod(
-                                playable = playable,
-                                subtitle = subtitleConfig,
-                                durationMs = currentViewDurationMs,
-                                initialPositionMs = initialPositionMs,
-                                seamlessQualitySwitchEnabled = session.seamlessQualitySwitchEnabled && !seamlessQualitySwitchDisabledForPlayback,
-                            ),
-                        )
+                        if (!reuseAdoptedSource) {
+                            engine.setSource(
+                                PlaybackSource.Vod(
+                                    playable = playable,
+                                    subtitle = subtitleConfig,
+                                    durationMs = currentViewDurationMs,
+                                    initialPositionMs = initialPositionMs,
+                                    seamlessQualitySwitchEnabled = session.seamlessQualitySwitchEnabled && !seamlessQualitySwitchDisabledForPlayback,
+                                ),
+                            )
+                        }
                         applyResolutionFallbackIfNeeded(requestedQn = session.targetQn, actualQn = playable.qn)
                         applyAudioFallbackIfNeeded(requestedAudioId = session.targetAudioId, actualAudioId = playable.audioId)
                     }
@@ -597,15 +624,17 @@ internal fun PlayerActivity.startPlayback(
                         (binding.recyclerSettings.adapter as? PlayerSettingsAdapter)?.let { refreshSettings(it) }
                         debug.cdnHost = runCatching { Uri.parse(playable.videoUrl).host }.getOrNull()
                         logPickedPlayable(source = "start", playable = playable)
-                        engine.setSource(
-                            PlaybackSource.Vod(
-                                playable = playable,
-                                subtitle = subtitleConfig,
-                                durationMs = currentViewDurationMs,
-                                initialPositionMs = initialPositionMs,
-                                seamlessQualitySwitchEnabled = session.seamlessQualitySwitchEnabled && !seamlessQualitySwitchDisabledForPlayback,
-                            ),
-                        )
+                        if (!reuseAdoptedSource) {
+                            engine.setSource(
+                                PlaybackSource.Vod(
+                                    playable = playable,
+                                    subtitle = subtitleConfig,
+                                    durationMs = currentViewDurationMs,
+                                    initialPositionMs = initialPositionMs,
+                                    seamlessQualitySwitchEnabled = session.seamlessQualitySwitchEnabled && !seamlessQualitySwitchDisabledForPlayback,
+                                ),
+                            )
+                        }
                         applyResolutionFallbackIfNeeded(requestedQn = session.targetQn, actualQn = playable.qn)
                     }
 
@@ -615,21 +644,34 @@ internal fun PlayerActivity.startPlayback(
                         (binding.recyclerSettings.adapter as? PlayerSettingsAdapter)?.let { refreshSettings(it) }
                         debug.cdnHost = runCatching { Uri.parse(playable.url).host }.getOrNull()
                         logPickedPlayable(source = "start", playable = playable)
-                        engine.setSource(
-                            PlaybackSource.Vod(
-                                playable = playable,
-                                subtitle = subtitleConfig,
-                                durationMs = currentViewDurationMs,
-                                initialPositionMs = initialPositionMs,
-                                seamlessQualitySwitchEnabled = session.seamlessQualitySwitchEnabled && !seamlessQualitySwitchDisabledForPlayback,
-                            ),
-                        )
+                        if (!reuseAdoptedSource) {
+                            engine.setSource(
+                                PlaybackSource.Vod(
+                                    playable = playable,
+                                    subtitle = subtitleConfig,
+                                    durationMs = currentViewDurationMs,
+                                    initialPositionMs = initialPositionMs,
+                                    seamlessQualitySwitchEnabled = session.seamlessQualitySwitchEnabled && !seamlessQualitySwitchDisabledForPlayback,
+                                ),
+                            )
+                        }
                     }
                 }
                 trace?.log("player:setSource:done")
                 schedulePlayUrlAutoRefresh(playable, reason = "start_playback")
-                trace?.log("player:prepare")
-                engine.prepare()
+                if (reuseAdoptedSource) {
+                    // 引擎已在播同一源：不 prepare，只在目标进度与当前位置差太多时才 seek，
+                    // 避免无谓的缓冲中断。initialPositionMs 来自小窗进度时通常与当前位置接近。
+                    val targetPositionMs = initialPositionMs?.takeIf { it > 0L }
+                    if (targetPositionMs != null &&
+                        kotlin.math.abs(targetPositionMs - engine.currentPosition) > 1_500L
+                    ) {
+                        engine.seekTo(targetPositionMs)
+                    }
+                } else {
+                    trace?.log("player:prepare")
+                    engine.prepare()
+                }
                 trace?.log("player:playWhenReady")
                 engine.playWhenReady = pendingPlayWhenReady ?: true
                 updateSubtitleButton()

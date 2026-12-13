@@ -45,6 +45,7 @@ import blbl.cat3399.feature.player.engine.BlblPlayerEngine
 import blbl.cat3399.feature.player.engine.ExoPlayerEngine
 import blbl.cat3399.feature.player.engine.IjkPlayerEngine
 import blbl.cat3399.feature.player.engine.PlaybackSource
+import blbl.cat3399.feature.player.engine.PlayerEngineHandoff
 import blbl.cat3399.feature.player.danmaku.DanmakuFontWeight
 import blbl.cat3399.feature.player.danmaku.DanmakuLaneDensity
 import kotlinx.coroutines.CancellationException
@@ -92,6 +93,12 @@ internal class VideoInlinePlayerController(
     private var pendingExternalPlayWhenReady: Boolean? = null
     private var firstFrameRendered: Boolean = false
 
+    // 引擎移交状态：true 表示引擎已交给全屏播放器（或暂存在移交持有者里），
+    // 详情页 onPause 不能再 release 它，onResume 优先认领回来而不是重新加载。
+    private var engineHandedOff: Boolean = false
+    private var engineListener: BlblPlayerEngine.Listener? = null
+    private var listenerEngine: BlblPlayerEngine? = null
+
     // 自动全屏按 cid 去重：记录最近一次已布防的 cid，同视频的换清晰度/后台恢复重载不再布防，
     // 否则用户退出全屏回详情页（onResume 会重载内嵌播放器）会被反复拉回全屏。
     private var lastAutoFullscreenCid: Long? = null
@@ -134,6 +141,17 @@ internal class VideoInlinePlayerController(
         qnOverride: Int? = null,
     ) {
         val safeCid = cid?.takeIf { it > 0L } ?: return
+        if (engineHandedOff) {
+            // 引擎还在全屏侧/移交持有者里：同视频优先认领回来免重载，
+            // 切到别的视频则丢弃旧引擎，不能让它一直占着解码器。
+            val previousCid = lastCid
+            if (forceReload.not() && safeCid == previousCid && tryReclaimHandoff()) {
+                if (autoPlay) engine?.play()
+                return
+            }
+            previousCid?.let { PlayerEngineHandoff.discardIfCid(it, reason = "inline_prepare_other") }
+            engineHandedOff = false
+        }
         lastBvid = bvid.trim()
         lastAid = aid?.takeIf { it > 0L }
         lastCid = safeCid
@@ -263,6 +281,10 @@ internal class VideoInlinePlayerController(
                     if (autoPlay) activeEngine.play()
                     preparedCid = safeCid
                     applyPendingExternalState(activeEngine)
+                    // 自动全屏不等首帧：媒体源已设好就立即移交进全屏，缓冲在全屏页继续，
+                    // 省掉小窗先加载渲染、再跳全屏重载的那一段。首帧回调里仍保留兜底触发。
+                    maybeAutoFullscreen()
+                    if (engineHandedOff) return@launch
                     views.playerView.visibility = if (exoPlayer != null) View.VISIBLE else View.GONE
                     views.ijkSurface.visibility = if (engine is IjkPlayerEngine) View.VISIBLE else View.GONE
                     views.coverImage.visibility = View.VISIBLE
@@ -383,6 +405,8 @@ internal class VideoInlinePlayerController(
     }
 
     fun releaseForBackground() {
+        // 引擎已移交全屏时详情页 onPause 不能动它，否则全屏刚接管就被释放。
+        if (engineHandedOff) return
         if (preparedCid == null && engine == null) return
         backgroundResumePositionMs = currentPositionMs()
         backgroundResumeAutoPlay = engine?.isPlaying == true
@@ -426,6 +450,23 @@ internal class VideoInlinePlayerController(
     }
 
     fun resumeAfterBackground() {
+        if (engineHandedOff) {
+            // 从全屏返回：优先认领交还的引擎直接续播，认领失败（被释放/对不上）才重新加载。
+            if (tryReclaimHandoff()) return
+            engineHandedOff = false
+            releasedForBackground = false
+            val cid = lastCid ?: return
+            if (cid <= 0L || lastBvid.isBlank()) return
+            prepare(
+                bvid = lastBvid,
+                aid = lastAid,
+                cid = cid,
+                autoPlay = backgroundResumeAutoPlay,
+                startPositionMs = backgroundResumePositionMs,
+                forceReload = true,
+            )
+            return
+        }
         if (releasedForBackground.not()) return
         releasedForBackground = false
         val cid = lastCid ?: return
@@ -441,6 +482,12 @@ internal class VideoInlinePlayerController(
     }
 
     fun release() {
+        if (engineHandedOff) {
+            // 详情页销毁时引擎若还暂存在移交持有者里没人认领，释放掉防泄漏；
+            // 已被全屏认领的引擎不在持有者里，discardIfCid 不会误伤。
+            lastCid?.let { PlayerEngineHandoff.discardIfCid(it, reason = "inline_release") }
+            engineHandedOff = false
+        }
         reportInlineProgressNow("release")
         reportProgressJob?.cancel()
         reportProgressJob = null
@@ -454,11 +501,14 @@ internal class VideoInlinePlayerController(
         quickActionsHideJob = null
         watchdogJob = null
         activity.window?.decorView?.removeCallbacks(progressRunnable)
+        detachEngineListener()
         attachedViews?.playerView?.player = null
         engine?.release()
         engine = null
+        exoPlayer = null
         preparedCid = null
         attachedViews = null
+        attachedEngine = null
     }
     private fun ensureExoEngine(): ExoPlayerEngine {
         val existing = engine
@@ -497,8 +547,16 @@ internal class VideoInlinePlayerController(
         return created
     }
 
+    private fun detachEngineListener() {
+        val target = listenerEngine ?: return
+        engineListener?.let { target.removeListener(it) }
+        engineListener = null
+        listenerEngine = null
+    }
+
     private fun installEngineListener(target: BlblPlayerEngine) {
-        target.addListener(
+        detachEngineListener()
+        val listener =
             object : BlblPlayerEngine.Listener {
                 override fun onPlayerError(error: Throwable) {
                     AppLog.e("InlinePlayer", "playerError engine=${target.kind}", error)
@@ -539,8 +597,84 @@ internal class VideoInlinePlayerController(
                     ijkVideoHeight = height
                     attachedViews?.let { applyIjkAspect(it) }
                 }
-            },
+            }
+        engineListener = listener
+        listenerEngine = target
+        target.addListener(listener)
+    }
+
+    /**
+     * 进全屏前把内嵌引擎移交出去，全屏接管同一实例续播，不再重新加载。
+     * 只有 Exo 引擎且媒体源已设好时才移交；其余情况返回 false 走原路径。
+     */
+    fun handoffEngineForFullscreen(): Boolean {
+        val activeEngine = engine as? ExoPlayerEngine ?: return false
+        val cid = preparedCid?.takeIf { it > 0L } ?: return false
+        val playable = currentPlayable ?: return false
+        val (qn, codecid, audioId) =
+            when (playable) {
+                is Playable.Dash -> Triple(playable.qn, playable.codecid, playable.audioId)
+                is Playable.VideoOnly -> Triple(playable.qn, playable.codecid, 0)
+                is Playable.Progressive -> Triple(0, 0, 0)
+            }
+        // 先摘监听和渲染面再移交：移交瞬间同一引擎不能同时挂两个 Surface，
+        // 详情页监听也不能在全屏播放期间继续收到回调。
+        detachEngineListener()
+        attachedViews?.playerView?.player = null
+        attachedEngine = null
+        playbackJob?.cancel()
+        watchdogJob?.cancel()
+        stallRetryJob?.cancel()
+        reportProgressJob?.cancel()
+        reportProgressJob = null
+        activity.window?.decorView?.removeCallbacks(progressRunnable)
+        PlayerEngineHandoff.deposit(
+            PlayerEngineHandoff.Entry(
+                engine = activeEngine,
+                bvid = lastBvid,
+                aid = lastAid,
+                cid = cid,
+                qn = qn,
+                codecid = codecid,
+                audioId = audioId,
+                playable = playable,
+                fromInline = true,
+            ),
         )
+        engine = null
+        exoPlayer = null
+        engineHandedOff = true
+        AppLog.i("InlinePlayer", "engine handed off to fullscreen cid=$cid qn=$qn")
+        return true
+    }
+
+    /** 从全屏返回时认领交还的引擎，直接绑回小窗续播。 */
+    private fun tryReclaimHandoff(): Boolean {
+        val cid = lastCid?.takeIf { it > 0L } ?: return false
+        val entry = PlayerEngineHandoff.claim(bvid = lastBvid, aid = lastAid, cid = cid) ?: return false
+        val reclaimed = entry.engine
+        engine = reclaimed
+        exoPlayer = (reclaimed as? ExoPlayerEngine)?.exoPlayer
+        usingIjkFallback = reclaimed is IjkPlayerEngine
+        currentPlayable = entry.playable ?: currentPlayable
+        preparedCid = cid
+        firstFrameRendered = true
+        engineHandedOff = false
+        releasedForBackground = false
+        installEngineListener(reclaimed)
+        attachViews()
+        attachedViews?.coverImage?.visibility = View.GONE
+        attachedViews?.loading?.visibility = View.GONE
+        attachedViews?.danmakuView?.notifySeek(reclaimed.currentPosition.coerceAtLeast(0L))
+        // 全屏返回的进度/播放状态以结果回调为准；引擎本身已在正确位置时 seek 是无操作量级。
+        applyPendingExternalState(reclaimed)
+        scheduleProgress()
+        startInlineProgressReporting()
+        AppLog.i(
+            "InlinePlayer",
+            "engine reclaimed from fullscreen cid=$cid pos=${reclaimed.currentPosition} buffered=${reclaimed.bufferedPosition}",
+        )
+        return true
     }
 
     private fun maybeAutoFullscreen() {
@@ -577,6 +711,8 @@ internal class VideoInlinePlayerController(
         ijk.playWhenReady = lastAutoPlay
         if (lastAutoPlay) ijk.play()
         preparedCid = cid
+        // Ijk 引擎不做移交，但自动全屏同样提前触发，全屏侧走原重建路径+共享缓存。
+        maybeAutoFullscreen()
         lastPlaybackPositionMs = position
         lastPlaybackAdvanceAtMs = SystemClock.elapsedRealtime()
         stallRetryCount = 0
@@ -584,6 +720,7 @@ internal class VideoInlinePlayerController(
     }
 
     private fun releaseActiveEngine() {
+        detachEngineListener()
         attachedViews?.playerView?.player = null
         (engine as? IjkPlayerEngine)?.setVideoSurface(null)
         engine?.release()
