@@ -216,9 +216,14 @@ class PlayerActivity : BaseActivity() {
         )
     }
     private var stallRecoveryJob: Job? = null
-    private var stallRecoveryAttempt: Int = 0
-    private var stallRecoveryLastAtMs: Long = 0L
-    private var networkRecoveryAttempt: Int = 0
+    internal var stallRecoveryAttempt: Int = 0
+    internal var stallRecoveryLastAtMs: Long = 0L
+    internal var networkRecoveryAttempt: Int = 0
+    internal var networkRecoveryLastAtMs: Long = 0L
+    // 弱网卡顿自动降档的清晰度上限（qn，0=不限）：只约束本次播放的自动重取，
+    // 不改用户偏好；用户手动选档或换视频时清除，避免降下去就再也升不回来。
+    internal var stallDowngradeCapQn: Int = 0
+    private var stallRecoveryToastLastAtMs: Long = 0L
     internal var loadJob: kotlinx.coroutines.Job? = null
     internal var lastEndedActionAtMs: Long = 0L
     internal var lastHandledEndedPlaybackKey: String? = null
@@ -1209,8 +1214,9 @@ class PlayerActivity : BaseActivity() {
             }
 
             override fun onRenderedFirstFrame(eventTime: EventTime, output: Any, renderTimeMs: Long) {
-                stallRecoveryAttempt = 0
-                networkRecoveryAttempt = 0
+                // 不要在这里清零卡顿/网络恢复计数：每次重取播放地址后都会再渲染首帧，
+                // 清零等于恢复次数上限永远用不完，弱网下会无限「提示→重取→再卡→再提示」。
+                // 计数只在换视频时重置，长时间稳定播放后由恢复逻辑按时间窗自行放行。
                 if (traceFirstFrameLogged) return
                 traceFirstFrameLogged = true
                 trace?.log("exo:firstFrame", "pos=${engine.currentPosition}ms")
@@ -3043,14 +3049,40 @@ class PlayerActivity : BaseActivity() {
             if (engine.currentPosition > startPos + STALL_RECOVERY_PROGRESS_MS) return@launch
             val now = SystemClock.elapsedRealtime()
             if (now - stallRecoveryLastAtMs < STALL_RECOVERY_MIN_INTERVAL_MS) return@launch
-            if (stallRecoveryAttempt >= MAX_NETWORK_RECOVERY_ATTEMPTS) {
-                AppToast.showLong(this@PlayerActivity, "网络不稳定，播放持续卡顿")
+            // 距上次恢复已稳定播放足够久，视为新一轮卡顿，恢复计数重新起算；
+            // 短时间内反复卡顿则计数累积，避免弱网下无限重取同一清晰度。
+            if (stallRecoveryLastAtMs > 0L && now - stallRecoveryLastAtMs >= RECOVERY_ATTEMPT_RESET_MS) {
+                stallRecoveryAttempt = 0
+            }
+            // 弱网卡顿多半是当前清晰度码率超过实际带宽（如 500KB/s 播 1080P），
+            // 原样重取播放地址只会换个 CDN 节点再卡一次。优先逐档降清晰度，
+            // 降到带宽能撑住的档位为止；已是最低档才退回原样重取（换线路）。
+            val currentQn = session.actualQn.takeIf { it > 0 } ?: stallDowngradeCapQn
+            val downgradeQn =
+                lastAvailableQns
+                    .filter { it > 0 && qnRank(it) < qnRank(currentQn) }
+                    .maxByOrNull { qnRank(it) }
+            if (downgradeQn == null && stallRecoveryAttempt >= MAX_NETWORK_RECOVERY_ATTEMPTS) {
+                if (now - stallRecoveryToastLastAtMs >= STALL_RECOVERY_TOAST_MIN_INTERVAL_MS) {
+                    stallRecoveryToastLastAtMs = now
+                    AppToast.showLong(this@PlayerActivity, "网络不稳定，播放持续卡顿")
+                }
                 return@launch
             }
             stallRecoveryAttempt += 1
             stallRecoveryLastAtMs = now
-            trace?.log("player:stallRecovery", "attempt=$stallRecoveryAttempt pos=${engine.currentPosition}ms")
-            AppToast.show(this@PlayerActivity, "网络不稳定，正在重新获取播放地址…")
+            trace?.log(
+                "player:stallRecovery",
+                "attempt=$stallRecoveryAttempt pos=${engine.currentPosition}ms currentQn=$currentQn downgradeQn=${downgradeQn ?: -1}",
+            )
+            if (downgradeQn != null) {
+                stallDowngradeCapQn = downgradeQn
+                stallRecoveryToastLastAtMs = now
+                AppToast.show(this@PlayerActivity, "网络不稳定，已切换到 ${qnLabel(downgradeQn)}")
+            } else if (now - stallRecoveryToastLastAtMs >= STALL_RECOVERY_TOAST_MIN_INTERVAL_MS) {
+                stallRecoveryToastLastAtMs = now
+                AppToast.show(this@PlayerActivity, "网络不稳定，正在重新获取播放地址…")
+            }
             reloadStream(keepPosition = true, resetConstraints = false, reason = "buffering_stall")
         }
     }
@@ -3062,10 +3094,20 @@ class PlayerActivity : BaseActivity() {
 
     private fun tryRecoverFromNetworkPlaybackError(error: PlaybackException, httpCode: Int?): Boolean {
         if (isTransientNetworkPlaybackError(error, httpCode).not()) return false
+        val now = SystemClock.elapsedRealtime()
+        // 与卡顿恢复同一迟滞：稳定播放足够久后计数重新起算，短时间连环报错则累积封顶。
+        if (networkRecoveryLastAtMs > 0L && now - networkRecoveryLastAtMs >= RECOVERY_ATTEMPT_RESET_MS) {
+            networkRecoveryAttempt = 0
+        }
         if (networkRecoveryAttempt >= MAX_NETWORK_RECOVERY_ATTEMPTS) return false
         networkRecoveryAttempt += 1
+        networkRecoveryLastAtMs = now
         trace?.log("player:networkRecovery", "attempt=$networkRecoveryAttempt http=${httpCode ?: -1} type=${error.errorCodeName}")
-        AppToast.show(this@PlayerActivity, "网络不稳定，正在重试播放…")
+        // 提示限频：连环重试时不要每轮都刷一条「网络不稳定」。
+        if (now - stallRecoveryToastLastAtMs >= STALL_RECOVERY_TOAST_MIN_INTERVAL_MS) {
+            stallRecoveryToastLastAtMs = now
+            AppToast.show(this@PlayerActivity, "网络不稳定，正在重试播放…")
+        }
         reloadStream(keepPosition = true, resetConstraints = false, reason = "network_error")
         return true
     }
@@ -3349,7 +3391,13 @@ class PlayerActivity : BaseActivity() {
             val rawQns = rawVideoItems.map { it.qn }.filter { it > 0 }.distinct()
             val availableQns = videoItems.map { it.qn }.filter { it > 0 }.distinct()
 
-            val desiredQn = session.targetQn.takeIf { it > 0 } ?: session.preferredQn
+            var desiredQn = session.targetQn.takeIf { it > 0 } ?: session.preferredQn
+            // 弱网卡顿自动降档上限：本次播放内自动重取不得超过该档位，
+            // 否则重取又选回高码率档位、再次卡顿，形成切换抖动。
+            val downgradeCapQn = stallDowngradeCapQn
+            if (downgradeCapQn > 0 && (desiredQn <= 0 || qnRank(desiredQn) > qnRank(downgradeCapQn))) {
+                desiredQn = downgradeCapQn
+            }
             val pickedQn = pickQnByQualityOrder(availableQns, desiredQn)
 
             val candidatesByQn = if (pickedQn > 0) videoItems.filter { it.qn == pickedQn } else videoItems
@@ -4546,6 +4594,10 @@ class PlayerActivity : BaseActivity() {
         private const val STALL_RECOVERY_PROGRESS_MS = 1_000L
         private const val STALL_RECOVERY_MIN_INTERVAL_MS = 25_000L
         private const val MAX_NETWORK_RECOVERY_ATTEMPTS = 2
+        // 距上次自动恢复超过此时长，视为已稳定播放，恢复计数重新起算。
+        private const val RECOVERY_ATTEMPT_RESET_MS = 180_000L
+        // 「网络不稳定」类提示的最小间隔，降档提示不受此限（档位变化用户需要知道）。
+        private const val STALL_RECOVERY_TOAST_MIN_INTERVAL_MS = 60_000L
     }
 
     private fun applyRenderForEngine(engine: BlblPlayerEngine, prefs: AppPrefs) {

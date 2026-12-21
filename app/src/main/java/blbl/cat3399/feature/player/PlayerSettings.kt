@@ -197,6 +197,8 @@ internal fun PlayerActivity.resolvedSubtitleLangCode(): String {
 }
 
 internal fun PlayerActivity.applyResolutionSetting(qn: Int) {
+    // 用户手动选档即接管清晰度，解除弱网自动降档上限，后续自动重取按用户选择走。
+    stallDowngradeCapQn = 0
     session =
         if (shouldPersistPlayerSettingsToGlobal() && currentVideoIsPortrait != null) {
             session.copy(preferredQn = qn, targetQn = 0)

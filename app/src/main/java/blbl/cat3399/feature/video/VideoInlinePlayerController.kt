@@ -121,6 +121,7 @@ internal class VideoInlinePlayerController(
     private var lastPlaybackPositionMs: Long = 0L
     private var lastPlaybackAdvanceAtMs: Long = 0L
     private var stallRetryCount: Int = 0
+    private var stallRetryBasePositionMs: Long = -1L
     private var stallRetryJob: Job? = null
     private var quickActionsHideJob: Job? = null
     private var reportProgressJob: Job? = null
@@ -164,6 +165,7 @@ internal class VideoInlinePlayerController(
         lastPlaybackPositionMs = startPositionMs
         lastPlaybackAdvanceAtMs = SystemClock.elapsedRealtime()
         stallRetryCount = 0
+        stallRetryBasePositionMs = -1L
         reportToken++
         reportProgressJob?.cancel()
         reportProgressJob = null
@@ -259,6 +261,7 @@ internal class VideoInlinePlayerController(
                     lastPlaybackPositionMs = effectiveStartPositionMs
                     lastPlaybackAdvanceAtMs = SystemClock.elapsedRealtime()
                     stallRetryCount = 0
+                    stallRetryBasePositionMs = -1L
                     stallRetryJob?.cancel()
                     stallRetryJob = null
                     val initialUrl = candidateUrls.firstOrNull() ?: error("没有可用播放地址")
@@ -820,6 +823,7 @@ internal class VideoInlinePlayerController(
         lastPlaybackPositionMs = position
         lastPlaybackAdvanceAtMs = SystemClock.elapsedRealtime()
         stallRetryCount = 0
+        stallRetryBasePositionMs = -1L
         scheduleProgress()
     }
 
@@ -983,7 +987,12 @@ internal class VideoInlinePlayerController(
         if (position > lastPlaybackPositionMs + 250L) {
             lastPlaybackPositionMs = position
             lastPlaybackAdvanceAtMs = now
-            stallRetryCount = 0
+            // 不要一有进度就清零卡顿重试计数：弱网下每次重试都能播几秒再卡，
+            // 清零等于重试上限永远用不完，会反复重取/切内核。稳定推进满 30 秒才清零。
+            if (stallRetryBasePositionMs < 0L || position > stallRetryBasePositionMs + 30_000L) {
+                stallRetryCount = 0
+                stallRetryBasePositionMs = -1L
+            }
         } else if (lastPlaybackAdvanceAtMs <= 0L) {
             lastPlaybackAdvanceAtMs = now
         }
@@ -1009,6 +1018,7 @@ internal class VideoInlinePlayerController(
         val activeEngine = engine ?: return
         val position = activeEngine.currentPosition.coerceAtLeast(0L)
         stallRetryCount += 1
+        if (stallRetryBasePositionMs < 0L) stallRetryBasePositionMs = position
         stallRetryJob =
             scope.launch {
                 delay(800L)

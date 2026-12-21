@@ -292,6 +292,12 @@ internal fun PlayerActivity.resetPlaybackStateForNewMedia(
 
     playbackConstraints = PlaybackConstraints()
     decodeFallbackAttemptCount = 0
+    // 弱网恢复状态按视频重置：上一条视频的降档上限/恢复计数不能带进新视频。
+    stallRecoveryAttempt = 0
+    stallRecoveryLastAtMs = 0L
+    networkRecoveryAttempt = 0
+    networkRecoveryLastAtMs = 0L
+    stallDowngradeCapQn = 0
     lastPickedDash = null
     seamlessQualitySwitchDisabledForPlayback = false
     pendingResolutionSuccessHintQn = null
