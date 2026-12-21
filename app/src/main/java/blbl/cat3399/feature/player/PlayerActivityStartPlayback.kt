@@ -652,6 +652,11 @@ internal fun PlayerActivity.startPlayback(
                         "cid=$cid qn=${handoff?.qn} pos=${engine.currentPosition} buffered=${engine.bufferedPosition}",
                     )
                 }
+                // 接管移交引擎时进度以引擎当前位置为准：initialPositionMs 是点全屏瞬间的
+                // 小窗进度，元数据请求期间引擎一直在播（自动全屏早期移交时甚至还没 seek
+                // 到续播点），拿旧值 setSource/seek 会把进度倒回几秒，小窗与全屏就此不同步。
+                val effectiveInitialPositionMs =
+                    if (handoff != null) engine.currentPosition.coerceAtLeast(0L) else initialPositionMs
                 when (playable) {
                     is Playable.Dash -> {
                         lastPickedDash = playable
@@ -663,7 +668,7 @@ internal fun PlayerActivity.startPlayback(
                                     playable = playable,
                                     subtitle = subtitleConfig,
                                     durationMs = currentViewDurationMs,
-                                    initialPositionMs = initialPositionMs,
+                                    initialPositionMs = effectiveInitialPositionMs,
                                     seamlessQualitySwitchEnabled = session.seamlessQualitySwitchEnabled && !seamlessQualitySwitchDisabledForPlayback,
                                 ),
                             )
@@ -684,7 +689,7 @@ internal fun PlayerActivity.startPlayback(
                                     playable = playable,
                                     subtitle = subtitleConfig,
                                     durationMs = currentViewDurationMs,
-                                    initialPositionMs = initialPositionMs,
+                                    initialPositionMs = effectiveInitialPositionMs,
                                     seamlessQualitySwitchEnabled = session.seamlessQualitySwitchEnabled && !seamlessQualitySwitchDisabledForPlayback,
                                 ),
                             )
@@ -704,7 +709,7 @@ internal fun PlayerActivity.startPlayback(
                                     playable = playable,
                                     subtitle = subtitleConfig,
                                     durationMs = currentViewDurationMs,
-                                    initialPositionMs = initialPositionMs,
+                                    initialPositionMs = effectiveInitialPositionMs,
                                     seamlessQualitySwitchEnabled = session.seamlessQualitySwitchEnabled && !seamlessQualitySwitchDisabledForPlayback,
                                 ),
                             )
@@ -725,7 +730,7 @@ internal fun PlayerActivity.startPlayback(
                     if (engine.playbackState == Player.STATE_ENDED) {
                         engine.seekTo(0L)
                     }
-                    val targetPositionMs = initialPositionMs?.takeIf { it > 0L }
+                    val targetPositionMs = effectiveInitialPositionMs?.takeIf { it > 0L }
                     if (targetPositionMs != null &&
                         kotlin.math.abs(targetPositionMs - engine.currentPosition) > 1_500L
                     ) {

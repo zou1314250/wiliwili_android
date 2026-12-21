@@ -451,8 +451,13 @@ internal class VideoInlinePlayerController(
     ) {
         val position = pendingExternalPositionMs
         if (position != null) {
-            player.seekTo(position)
-            lastPlaybackPositionMs = position
+            // 认领的是全屏交还的同一引擎时，引擎当前位置才是最新进度；结果回调的
+            // positionMs 是 finish 瞬间的值，无条件 seek 会把进度倒回退出动画那几秒。
+            // 只在差得多时才校正（引擎被重建/进度确实对不上时）。
+            if (kotlin.math.abs(position - player.currentPosition) > 1_500L) {
+                player.seekTo(position)
+            }
+            lastPlaybackPositionMs = player.currentPosition.coerceAtLeast(0L)
             pendingExternalPositionMs = null
         }
         // 结果回调的播放状态优先；回调没到/被 cid 校验拦下时用移交 Entry 保存的意图兜底，
